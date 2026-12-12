@@ -69,6 +69,7 @@ button svg, .how svg, .breadcrumb svg { flex-shrink: 0; }
 .hero .composer { border: 1px solid var(--line); background: var(--surface); padding: clamp(1.2rem,2vw,1.65rem); border-radius: 18px; box-shadow: 0 14px 42px #19294e08, 0 2px 5px #19294e05; }
 .composer,.workspace-field,.dialog-panel,.brief-box { grid-template-columns: minmax(0,1fr); min-width: 0; }
 .composer { gap: 1rem; }
+.composer-fields { display: contents; }
 .brief-box { display: grid; gap: .5rem; }
 .brief-box:has(.prompt-examples),.composer:not(:has([name=permissionPreset])) .brief-box { border-bottom: 1px solid var(--line); padding-bottom: 1rem; }
 .goal-field { font-size: .87rem; }

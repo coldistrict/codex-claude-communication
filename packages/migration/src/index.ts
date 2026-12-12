@@ -204,12 +204,13 @@ export function exportRun(
       .join("\n"),
     { mode: 0o600 },
   );
-  writeFileSync(manifestPath, `${canonicalJson(store.projection(runId))}\n`, { mode: 0o600 });
+  const run = store.projection(runId);
+  writeFileSync(manifestPath, `${canonicalJson(run)}\n`, { mode: 0o600 });
   const files = [jsonlPath, transcriptPath, manifestPath];
-  const planning = store.projection(runId).planning;
+  const planning = run.planning;
   if (planning?.documents.length) {
     const path = join(destination, 'document.md');
-    writeFileSync(path, documentMarkdown(planning), { mode: 0o600 }); files.push(path);
+    writeFileSync(path, documentMarkdown(planning, run.goal?.completionEvidence, !!run.completedAt), { mode: 0o600 }); files.push(path);
   }
   // Adviser files (observations.jsonl, notes.md, retrospective.md) are copied
   // by content with checksums; symbolic links are never followed.

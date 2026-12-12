@@ -1,8 +1,8 @@
-import { describe,it,expect } from 'vitest';
-import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, symlinkSync } from 'node:fs';
+import { describe,it,expect,onTestFinished,vi } from 'vitest';
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync, mkdirSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { EventStore, assessDocument, documentDigest } from '@collab/kernel';
+import { EventStore, assessDocument, documentDigest, replay } from '@collab/kernel';
 import { exportRun } from '@collab/migration';
 import { Coordinator } from '../src/coordinator.ts';
 import { normalizeClaimSupport, normalizeConditions, describePlanningFailure, repairHint } from '../src/planning-runner.ts';
@@ -11,6 +11,7 @@ import { fixturePort } from './planning-fixture.ts';
 
 function setup(options: Parameters<typeof fixturePort>[0] = {}, more: Partial<PlanningOptions> = {}) {
   const root=mkdtempSync(join(tmpdir(),'planning-regression-'));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
   const calls: PlanningCall[]=[];
   const store=new EventStore(join(root,'test.sqlite'));
   const coordinator=new Coordinator(store,{codexBinary:'/unused',planning:{portFactory:()=>fixturePort({...options,calls}),...more}});
@@ -150,4 +151,346 @@ it('replays the rejected live proposal through the complete corrected coordinato
  await f.run();const p=f.store.projection(f.id);expect(p.planning?.status).toBe('ready');
  const proposal=p.planning!.steps.find(s=>s.key==='0|proposal:codex')!.output as any;expect(proposal.claims[1].status).toBe('unsupported');expect(proposal.body).toBe(recorded.result.body);
  expect(p.planning!.steps.some(s=>s.phase==='provider_response')).toBe(true);f.store.close();
+});
+
+describe('planning stage retry and context boundaries', () => {
+  it('keeps reviewer feedback with its own saved revision while the next review is pending', async () => {
+    const f = setup({ reject: true });
+    await f.run();
+    const events = f.store.events(f.id);
+    const posted = events.findLastIndex(e => e.type === 'document_posted');
+    const draft = replay(f.id, events.slice(0, posted + 1)).planning!;
+    const earlier = readFileSync(join(f.root, 'documents', f.id, 'revision-1.md'), 'utf8');
+    expect(draft.documents).toHaveLength(2);
+    expect(draft.issues).toEqual([]);
+    expect(draft.evidenceStatus).toBe('not_assessed');
+    expect(earlier).toContain('claude: revision_requested');
+    expect(earlier).toContain('The schedule exceeds the available time.');
+    f.store.close();
+  });
+
+  it('counts provider work across a clarification without charging time spent waiting for the user', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const calls: PlanningCall[] = [];
+    const port = fixturePort({ calls, clarify: true });
+    const minute = 60_000;
+    const f = setup({}, { portFactory: () => ({
+      ...port,
+      async call(input) {
+        if (!calls.length) await vi.advanceTimersByTimeAsync(8 * minute);
+        else if (calls.length === 1) await vi.advanceTimersByTimeAsync(5 * minute);
+        return port.call(input);
+      },
+    }) });
+    try {
+      await f.run();
+      const card = f.store.projection(f.id).actions[0]!;
+      await vi.advanceTimersByTimeAsync(60 * minute);
+      f.store.append({
+        runId: f.id, actor: 'user', type: 'clarification_answered', idempotencyKey: 'answer',
+        payload: { cardId: card.id, question: card.body, answer: 'Two hours per week.' },
+      });
+      await f.run();
+      expect(calls).toHaveLength(2);
+      expect(f.store.projection(f.id).actions[0]?.title).toBe('Planning time limit reached');
+    } finally {
+      vi.useRealTimers();
+      f.store.close();
+    }
+  });
+
+  it('requires repair when an approval gives conflicting verdicts for the same condition', async () => {
+    const conditions = ['Respect the weekly time limit.'];
+    const calls: PlanningCall[] = [];
+    const port = fixturePort({ calls, conditions });
+    const f = setup({ conditions }, { portFactory: () => ({
+      ...port,
+      async call(input) {
+        const response = await port.call(input);
+        if (input.phase === 'review' && input.role === 'claude' && !input.prompt.includes('REVIEW_CONDITION_INVALID')) {
+          (response.output as any).result.conditions.push({
+            condition: 'Respect the weekly time limit', status: 'unmet', reason: 'The sessions exceed the limit.',
+          });
+        }
+        return response;
+      },
+    }) });
+    await f.run();
+    expect(calls.at(-1)?.prompt).toContain('REVIEW_CONDITION_INVALID');
+    expect(f.store.projection(f.id).planning?.status).toBe('ready');
+    f.store.close();
+  });
+
+  it('recovers a saved invalid revision from an earlier version without replacing its audit record', async () => {
+    const f = setup({ reject: true, unchanged: true });
+    await f.run();
+    const paused = f.store.projection(f.id);
+    const initial = paused.planning!.steps.find(s => s.key === '0|document:1')!;
+    f.store.append({
+      runId: f.id, actor: 'codex', type: 'planning_step', idempotencyKey: 'legacy-cached-revision',
+      payload: { step: { ...initial, key: '0|document:2', phase: 'revision' } },
+    });
+    f.store.close();
+    const store = new EventStore(join(f.root, 'test.sqlite'));
+    const calls: PlanningCall[] = [];
+    const coordinator = new Coordinator(store, { codexBinary: '/unused', planning: { portFactory: () => fixturePort({ calls }) } });
+    await coordinator.decideAction(f.id, paused.actions[0]!.id, 'Retry collaboration');
+    await settle({ ...f, store });
+    const resumed = store.projection(f.id);
+    expect(resumed.state).toBe('completed_consensus');
+    expect(calls.map(c => c.phase)).toEqual(['revision', 'review', 'review']);
+    expect(resumed.planning!.steps.find(s => s.key === '0|document:2')?.output).toEqual(initial.output);
+    expect(store.verifyHashChain(f.id).ok).toBe(true);
+    store.close();
+  });
+
+  it('reserves both reviews before starting a revision repair', async () => {
+    const f = setup({ reject: true, unchanged: true }, { maxCalls: 10 });
+    await f.run();
+    const paused = f.store.projection(f.id);
+    expect(paused.actions[0]?.kind).toBe('budget_exhausted');
+    expect(f.calls).toHaveLength(8);
+    expect(paused.planning!.documents).toHaveLength(1);
+    expect(paused.planning!.steps.some(s => s.key === '0|document:2')).toBe(false);
+    f.store.close();
+  });
+
+  it('keeps the reviewed draft when the combined limit cannot fit another full round', async () => {
+    const f = setup({ reject: true }, { maxCalls: 8 });
+    await f.run();
+    const paused = f.store.projection(f.id);
+    expect(f.calls).toHaveLength(7);
+    expect(paused.actions[0]?.actions).toEqual(['Keep partial result', 'Cancel']);
+    await f.coordinator.decideAction(f.id, paused.actions[0]!.id, 'Keep partial result');
+    const kept = f.store.projection(f.id);
+    expect(kept.state).toBe('completed_disagreement');
+    expect(kept.planning!.reviews).toHaveLength(2);
+    expect(kept.actions).toHaveLength(0);
+    f.store.close();
+  });
+
+  it.each([3, 4])('checks the combined call limit before offering an extension after %i repairs', async repairs => {
+    const calls: PlanningCall[] = [];
+    const base = fixturePort({ alwaysReject: true, calls });
+    const repaired = new Set<string>();
+    const f = setup({}, { portFactory: () => ({
+      ...base,
+      async call(input) {
+        const result = await base.call(input);
+        if (repaired.size < repairs && !repaired.has(input.key)) {
+          repaired.add(input.key);
+          return { ...result, output: 'malformed' };
+        }
+        return result;
+      },
+    }) });
+    await f.run();
+    const before = f.store.projection(f.id);
+    const card = before.actions[0]!;
+    expect(calls).toHaveLength(10 + repairs);
+    if (repairs === 4) {
+      expect(card.kind).toBe('budget_exhausted');
+      expect(card.body).toContain('14 of 16');
+      expect(card.actions).toEqual(['Keep partial result', 'Cancel']);
+      await expect(f.coordinator.decideAction(f.id, card.id, 'Extend budget', 'Reduce scope')).rejects.toThrow('ACTION_NOT_OFFERED');
+      expect(f.store.projection(f.id).planning!.documents).toHaveLength(2);
+      expect(calls).toHaveLength(14);
+    } else {
+      await f.coordinator.decideAction(f.id, card.id, 'Extend budget', 'Reduce scope');
+      await settle(f);
+      const final = f.store.projection(f.id);
+      expect(final.state).toBe('completed_disagreement');
+      expect(calls).toHaveLength(16);
+      expect(final.planning!.documents).toHaveLength(3);
+      expect(final.planning!.reviews).toHaveLength(6);
+    }
+    expect(f.store.verifyHashChain(f.id).ok).toBe(true);
+    f.store.close();
+  });
+
+  it('rejects an impossible allowance before creating a project and honors a four-call allowance', async () => {
+    const f = setup({ reject: true }, { synthesisRole: 'claude' });
+    const projects = join(f.root, 'projects');
+    const original = readdirSync(projects);
+    expect(() => f.coordinator.createRun({ goal: 'Too short', budgets: { perProvider: 3 } })).toThrow('PLANNING_BUDGET_TOO_SMALL');
+    expect(readdirSync(projects)).toEqual(original);
+    expect(f.store.listRunIds()).toEqual([f.id]);
+    const id = f.coordinator.createRun({ goal: 'Enough for both reviews', budgets: { perProvider: 4 } });
+    await settle({ ...f, id });
+    const paused = f.store.projection(id);
+    expect(f.calls).toHaveLength(7);
+    expect(paused.planning!.reviews).toHaveLength(2);
+    expect(paused.actions[0]?.body).toContain('Claude needs 2');
+    expect(paused.actions[0]?.actions).toContain('Keep partial result');
+    f.store.close();
+  });
+
+  it.each([
+    [undefined, 'REVIEW_INVALID'],
+    [[{ id: '', severity: 'minor', issue: 'Tight timing.', correction: 'Add buffer.', evidenceIds: [] }], 'REVIEW_OBJECTION_INVALID'],
+    [[null], 'REVIEW_OBJECTION_INVALID'],
+  ] as const)('repairs malformed final-review objections %j before accepting an approval', async (objections, code) => {
+    const calls: PlanningCall[] = [];
+    const port = fixturePort({ calls });
+    const f = setup({}, { portFactory: () => ({
+      ...port,
+      async call(input) {
+        const response = await port.call(input);
+        if (input.phase === 'review' && input.role === 'codex' && !input.prompt.includes(code)) {
+          (response.output as any).result.objections = objections;
+        }
+        return response;
+      },
+    }) });
+    await f.run();
+    expect(f.store.projection(f.id).state).toBe('completed_consensus');
+    expect(calls.filter(c => c.phase === 'review' && c.role === 'codex')).toHaveLength(2);
+    expect(calls.at(-2)?.prompt).toContain(code);
+    f.store.close();
+  });
+
+  it('repairs an unchanged revision once and lets the user retry the failed stage without replaying bad output', async () => {
+    const calls: PlanningCall[] = [];
+    const port = fixturePort({ calls, reject: true });
+    let broken = true;
+    const f = setup({}, { portFactory: () => ({
+      ...port,
+      async call(input) {
+        const response = await port.call(input);
+        if (broken && input.phase === 'revision') {
+          const { task } = JSON.parse(input.prompt.split('\n\n').at(-1)!);
+          (response.output as any).result.body = task.previous.body;
+        }
+        return response;
+      },
+    }) });
+    await f.run();
+    const paused = f.store.projection(f.id);
+    const card = paused.actions[0]!;
+    expect(card.body).toContain('DOCUMENT_REVISION_UNCHANGED');
+    expect(paused.planning!.steps.some(s => s.key === '0|document:2')).toBe(false);
+    expect(calls.filter(c => c.phase === 'revision')).toHaveLength(2);
+    expect(calls.at(-1)!.prompt).toContain('DOCUMENT_REVISION_UNCHANGED');
+    broken = false;
+    await f.coordinator.decideAction(f.id, card.id, 'Retry collaboration');
+    await settle(f);
+    const resumed = f.store.projection(f.id);
+    expect(resumed.state).toBe('completed_consensus');
+    expect(calls.filter(c => c.phase === 'revision')).toHaveLength(3);
+    expect(calls.filter(c => c.phase === 'synthesis')).toHaveLength(1);
+    expect(resumed.planning!.steps.filter(s => s.phase === 'usage')).toHaveLength(calls.length);
+    f.store.close();
+  });
+
+  it('asks for missing dispositions before accepting a synthesis or revision', async () => {
+    const calls: PlanningCall[] = [];
+    const port = fixturePort({ calls, reject: true });
+    const f = setup({}, { portFactory: () => ({
+      ...port,
+      async call(input) {
+        const response = await port.call(input);
+        const result = (response.output as any).result;
+        if (input.phase === 'cross_review' && input.role === 'claude') {
+          result.verdict = 'revision_requested';
+          result.objections = [{ id: 'scope', severity: 'material', issue: 'Too broad.', correction: 'Narrow scope.', evidenceIds: ['E1'] }];
+        }
+        if (input.phase === 'synthesis' && input.prompt.includes('DOCUMENT_DROPPED_CROSS_REVIEW')) {
+          result.dispositions = [{ objectionId: '0:cross:claude:scope', disposition: 'addressed', reason: 'Narrowed the scope.' }];
+        }
+        if (input.phase === 'revision' && !input.prompt.includes('DOCUMENT_DROPPED_OBJECTION')) {
+          result.dispositions = [];
+        }
+        return response;
+      },
+    }) });
+    await f.run();
+    const p = f.store.projection(f.id);
+    expect(p.state).toBe('completed_consensus');
+    expect(p.planning!.documents).toHaveLength(2);
+    expect(calls.filter(c => c.phase === 'synthesis')).toHaveLength(2);
+    expect(calls.filter(c => c.phase === 'revision')).toHaveLength(2);
+    expect(p.planning!.steps.filter(s => s.phase === 'output_rejected')).toHaveLength(2);
+    f.store.close();
+  });
+
+  it('restarts with matching proposals after a native clarification changes context during cross-review', async () => {
+    const calls: PlanningCall[] = [];
+    const port = fixturePort({ calls });
+    const f = setup({}, { portFactory: () => ({
+      ...port,
+      async call(input) {
+        if (input.key === '0|cross:codex') {
+          const answer = (f.coordinator as any).handleCodexServerRequest(f.id, {
+            method: 'item/tool/requestUserInput', params: { questions: [{ id: 'hours', question: 'Hours available?' }] },
+          });
+          await f.coordinator.decideAction(f.id, f.store.projection(f.id).actions[0]!.id, 'Answer', 'Two hours.');
+          await answer;
+        }
+        return port.call(input);
+      },
+    }) });
+    await f.run();
+    const p = f.store.projection(f.id);
+    expect(p.state).toBe('completed_consensus');
+    expect(p.planning!.reviews.every(r => r.contextVersion === 1)).toBe(true);
+    expect(p.planning!.steps.some(s => s.key === '0|cross:codex')).toBe(false);
+    expect(calls.filter(c => c.key.startsWith('1|proposal:')).map(c => c.role)).toEqual(['codex', 'claude']);
+    expect(calls.slice(3).every(c => c.prompt.includes('Two hours.'))).toBe(true);
+    expect(p.planning!.steps.filter(s => s.phase === 'usage')).toHaveLength(calls.length);
+    f.store.close();
+  });
+
+  it('requires dispositions only for the current reviews after the user clarifies a late question', async () => {
+    const port = fixturePort({ reject: true });
+    const f = setup({}, { portFactory: () => ({
+      ...port,
+      async call(input) {
+        const response = await port.call(input);
+        if (input.key === '0|review:1:codex') {
+          const review = (response.output as any).result;
+          review.verdict = 'revision_requested';
+          review.objections = [{ id: 'old', severity: 'material', issue: 'Time is unclear.', correction: 'Clarify hours.', evidenceIds: ['E1'] }];
+        }
+        if (input.key === '0|review:1:claude') response.output = { question: 'Hours available?', result: null };
+        return response;
+      },
+    }) });
+    await f.run();
+    const card = f.store.projection(f.id).actions[0]!;
+    await f.coordinator.decideAction(f.id, card.id, 'Answer', 'Two hours.');
+    await settle(f);
+    const p = f.store.projection(f.id);
+    expect(p.state).toBe('completed_consensus');
+    expect(p.planning!.reviews[0]!.objections[0]!.id).toBe('1:codex:old');
+    expect(p.planning!.documents.at(-1)!.dispositions.map(d => d.objectionId)).toEqual(['1:claude:time']);
+    f.store.close();
+  });
+
+  it('resumes once if a user answers while provider shutdown is still in progress', async () => {
+    const calls: PlanningCall[] = [];
+    let started = 0;
+    let release!: () => void;
+    let closing!: () => void;
+    const closingStarted = new Promise<void>(resolve => { closing = resolve; });
+    const waitForClose = new Promise<void>(resolve => { release = resolve; });
+    const f = setup({}, { portFactory: () => {
+      const attempt = ++started;
+      return {
+        ...fixturePort({ calls, clarify: true }),
+        async close() { if (attempt === 1) { closing(); await waitForClose; } },
+      };
+    } });
+    const first = f.run();
+    await closingStarted;
+    const card = f.store.projection(f.id).actions[0]!;
+    await f.coordinator.decideAction(f.id, card.id, 'Answer', 'Two hours.');
+    expect(started).toBe(1);
+    release();
+    await first;
+    await settle(f);
+    expect(f.store.projection(f.id).state).toBe('completed_consensus');
+    expect(started).toBe(2);
+    expect(calls).toHaveLength(8);
+    f.store.close();
+  });
 });

@@ -1,10 +1,13 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EventStore } from '@collab/kernel';
+import type { PlanningReview } from '@collab/contracts';
+import { exportRun } from '@collab/migration';
 import { ClaudeAgentAdapter, CodexAppServerClient } from '@collab/adapters';
 import { Coordinator } from '../src/coordinator.ts';
+import { collectPlanningContext } from '../src/planning-context.ts';
 import { PlanningRunner, planningSessionTitle, realPlanningPort, type PlanningCall } from '../src/planning-runner.ts';
 import { fixturePort } from './planning-fixture.ts';
 
@@ -44,6 +47,62 @@ it('uses the chosen project for every provider stage and persists documents outs
   expect(readFileSync(join(root, 'documents', id, 'current.md'), 'utf8')).toContain('Revised plan 2');
   store.rebuildAllProjections();
   expect(store.projection(id).goal?.projectContext).toBe(project);
+  const documents = store.projection(id).planning!.documents;
+  const next = coordinator.createRun({ goal: 'Revise the course.', projectRunId: id, includeAnswer: true }, true);
+  const followUp = store.projection(next).goal!;
+  expect(followUp.continuation).toEqual({ runId: id, revision: documents[1]!.revision });
+  const previous = store.projection(id);
+  const stale = { ...followUp, continuation: { runId: id, revision: documents[0]!.revision } };
+  expect(() => collectPlanningContext(stale, previous)).toThrow('PROJECT_ANSWER_UNAVAILABLE');
+  expect(() => collectPlanningContext(followUp, { ...previous, runId: next })).toThrow('PROJECT_ANSWER_UNAVAILABLE');
+  const content = collectPlanningContext(followUp, previous).context[1]?.content;
+  expect(content).toContain('Revised plan 2');
+  expect(content).not.toContain('The schedule exceeds the available time.');
+  expect(content).not.toContain('Original context.');
+  const separate = coordinator.createRun({ goal: 'Another topic.', projectRunId: id, includeAnswer: false }, true);
+  expect(store.projection(separate).goal?.continuation).toBeUndefined();
+});
+
+it('exports reviewer concerns and carries only the current answer and review into an opted-in follow-up', async () => {
+  const { root, store, coordinator, project } = setup();
+  const conditions = ['Keep each session under 20 minutes'];
+  const reason = 'The plan does not specify a session length.';
+  const id = coordinator.createRun({ goal: 'Plan a practice routine.', workspace: project, completionEvidence: conditions }, true);
+  const base = fixturePort({ conditions, alwaysReject: true });
+  const runner = new PlanningRunner(store, { codexBinary: '/unused', portFactory: () => ({
+    ...base,
+    async call(input) {
+      const response = await base.call(input);
+      if (input.phase === 'review' && input.role === 'claude') {
+        const { result } = response.output as { result: Pick<PlanningReview, 'conditions'> };
+        result.conditions[0] = { condition: conditions[0]!, status: 'unmet', reason };
+      }
+      return response;
+    },
+  }) });
+  await runner.run(id);
+  await coordinator.decideAction(id, store.projection(id).actions[0]!.id, 'Keep partial result');
+  const destination = join(root, 'export');
+  exportRun(store, id, destination);
+  const persisted = readFileSync(join(root, 'documents', id, 'current.md'), 'utf8');
+  expect(persisted).toContain(`${conditions[0]}: unmet — Claude — ${reason}`);
+  expect(readFileSync(join(destination, 'document.md'), 'utf8')).toEqual(persisted);
+  store.rebuildAllProjections();
+  for (const includeAnswer of [true, false]) {
+    const next = coordinator.createRun({ goal: 'Make a checklist.', projectRunId: id, includeAnswer }, true);
+    const calls: PlanningCall[] = [];
+    await new PlanningRunner(store, { codexBinary: '/unused', portFactory: () => fixturePort({ calls }) }).run(next);
+    const proposals = calls.filter(call => call.phase === 'proposal');
+    expect(proposals.map(call => call.role)).toEqual(['codex', 'claude']);
+    for (const { prompt } of proposals) {
+      const packet = JSON.parse(prompt.split('\n\n').at(-1)!);
+      expect(packet.requiredConditions).toEqual([]);
+      for (const text of [conditions[0]!, reason, 'The schedule exceeds the available time.',
+        'Reduce scope and revise the schedule.', 'completed_disagreement', 'Revised plan 2']) {
+        expect(prompt.includes(text)).toBe(includeAnswer);
+      }
+    }
+  }
 });
 
 it('reuses a managed project for exact tasks, supports separation, and limits sharing to explicit continuation', async () => {
@@ -126,6 +185,91 @@ it('rejects oversized selected files before saving a task or sending context', (
   expect(() => coordinator.createRun({ goal: 'Review', workspace: project, attachmentPaths: ['long.txt'] }, true))
     .toThrow('ATTACHMENT_TOO_LARGE');
   expect(store.listRunIds()).toEqual([]);
+});
+
+it('rejects attachments without a folder before creating an automatic or separate project', () => {
+  const { root, coordinator, store } = setup();
+  for (const freshProject of [false, true]) {
+    expect(() => coordinator.createRun({ goal: 'Review', freshProject, attachmentPaths: ['notes.txt'] }, true))
+      .toThrow('ATTACHMENT_PROJECT_REQUIRED');
+  }
+  expect(store.listRunIds()).toEqual([]);
+  expect(existsSync(join(root, 'projects'))).toBe(false);
+});
+
+it('rejects credential paths before the attachment size check and before recording a task', () => {
+  const { project, coordinator, store } = setup();
+  mkdirSync(join(project, 'nested'));
+  writeFileSync(join(project, '.env.local'), 'fixture');
+  writeFileSync(join(project, 'nested', 'AUTH.json'), 'a'.repeat(64_001));
+  for (const path of ['.env.local', join(project, 'nested', 'AUTH.json')]) {
+    expect(() => coordinator.createRun({ goal: 'Review', workspace: project, attachmentPaths: [path] }, true))
+      .toThrow('CONTEXT_PATH_FORBIDDEN');
+  }
+  expect(store.listRunIds()).toEqual([]);
+});
+
+it('includes README even when the 100-name inventory is truncated', () => {
+  const { project, coordinator, store } = setup();
+  for (let n = 0; n < 101; n++) writeFileSync(join(project, `000-${n}.txt`), 'not selected');
+  const id = coordinator.createRun({ goal: 'Review', workspace: project }, true);
+  const { context, notes } = collectPlanningContext(store.projection(id).goal!);
+  expect(context[1]?.content.split('\n')).toHaveLength(100);
+  expect(context[2]).toMatchObject({ source: 'README.md', content: expect.stringContaining('Original context.') });
+  expect(notes.some(note => note.includes('100'))).toBe(true);
+});
+
+it.each(['oversized', 'over total budget'])('blocks a changed attachment even when %s before starting providers', async reason => {
+  const { project, coordinator, store } = setup();
+  const paths = reason === 'oversized' ? ['notes.txt'] : ['first.txt', 'second.txt', 'notes.txt'];
+  for (const name of paths) writeFileSync(join(project, name), 'a'.repeat(60_000));
+  const id = coordinator.createRun({ goal: 'Review', workspace: project, attachmentPaths: paths }, true);
+  writeFileSync(join(project, 'notes.txt'), 'b'.repeat(reason === 'oversized' ? 64_001 : 60_000));
+  const factory = vi.fn(() => fixturePort());
+  await new PlanningRunner(store, { codexBinary: '/unused', portFactory: factory }).run(id);
+  expect(factory).not.toHaveBeenCalled();
+  expect(store.projection(id).actions[0]?.body).toContain('CONTEXT_CHANGED:notes.txt');
+});
+
+it('keeps unchanged files up to the shared limit and reports omissions', () => {
+  const { project, coordinator, store } = setup();
+  const paths = ['first.txt', 'second.txt', 'third.txt', 'fourth.txt'];
+  for (const name of paths) writeFileSync(join(project, name), 'é'.repeat(name === 'third.txt' ? 16_000 : 32_000));
+  writeFileSync(join(project, 'README.md'), 'a'.repeat(64_001));
+  const id = coordinator.createRun({ goal: 'Review', workspace: project, attachmentPaths: paths }, true);
+  const { context, notes } = collectPlanningContext(store.projection(id).goal!);
+  expect(context.slice(2).map(e => e.source)).toEqual(paths.slice(0, 3));
+  expect(notes).toContainEqual(expect.stringContaining('fourth.txt'));
+  expect(notes).toContainEqual(expect.stringContaining('README.md'));
+});
+
+it('keeps binary bytes and sensitive filenames out of provider evidence and omission notes', () => {
+  const { project, coordinator, store } = setup();
+  const token = 'sk-' + 'x'.repeat(20);
+  const paths = [`notes-${token}.md`, `image-${token}.bin`];
+  writeFileSync(join(project, paths[0]!), 'useful text');
+  writeFileSync(join(project, paths[1]!), Buffer.from([0xff, 0xd8, 0xff, 0xe1]));
+  const id = coordinator.createRun({ goal: 'Review', workspace: project, attachmentPaths: paths }, true);
+  const packet = collectPlanningContext(store.projection(id).goal!);
+  expect(packet.context.map(source => source.content)).toContain('useful text');
+  expect(packet.context.some(source => source.content.includes('\uFFFD'))).toBe(false);
+  expect(packet.notes.some(note => note.includes('Binary source omitted'))).toBe(true);
+  expect(JSON.stringify(packet)).not.toContain(token);
+});
+
+it('reuses the newest folder when identical briefs share a timestamp', () => {
+  const { coordinator, store } = setup();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    const goal = 'A standalone question.';
+    coordinator.createRun({ goal }, true);
+    const newest = coordinator.createRun({ goal, freshProject: true }, true);
+    store.rebuildAllProjections();
+    const repeat = coordinator.createRun({ goal }, true);
+    expect(store.projection(repeat).goal?.workspace).toBe(store.projection(newest).goal?.workspace);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('only opens a recorded desktop step, never a user-supplied URL or session ID', async () => {

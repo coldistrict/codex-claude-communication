@@ -68,7 +68,7 @@ export function planningProject(
       FROM projections WHERE json_extract(projection_json, '$.goal.workflow') = 'planning'
       AND json_extract(projection_json, '$.goal.projectContext') IS NULL
       AND json_extract(projection_json, '$.goal.goal') = ?
-      ORDER BY json_extract(projection_json, '$.goal.createdAt') DESC LIMIT 1`,
+      ORDER BY json_extract(projection_json, '$.goal.createdAt') DESC, rowid DESC LIMIT 1`,
       )
       .get(brief) as { goal: string } | undefined;
     if (match) {

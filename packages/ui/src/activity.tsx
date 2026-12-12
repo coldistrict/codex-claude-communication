@@ -168,11 +168,11 @@ function Contribution({
 export function ActivityRail({
   run,
   connected,
-  csrf,
+  post,
 }: {
   run: RunProjection;
   connected: boolean;
-  csrf: string;
+  post: (path: string, payload: unknown) => Promise<Response>;
 }) {
   const p = run.planning!;
   const [choice, setChoice] = useState<string | null>(null);
@@ -197,11 +197,7 @@ export function ActivityRail({
         : "Live activity";
   async function open(step: Step) {
     try {
-      const r = await fetch("/api/runs/" + encodeURIComponent(run.runId) + "/desktop", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Collab-CSRF": csrf },
-        body: JSON.stringify({ key: step.key }),
-      });
+      const r = await post(`/api/runs/${encodeURIComponent(run.runId)}/desktop`, { key: step.key });
       if (r.ok) return "Sent to desktop.";
       if ((await r.json()).error === "CLAUDE_ALREADY_OPEN")
         return "This session is already open. Check Claude Desktop or your terminal.";

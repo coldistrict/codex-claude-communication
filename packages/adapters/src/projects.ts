@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
+import { isAbsolute } from "node:path";
 
 type ProjectApi = {
   list(params: { limit: number; cursor?: string }): Promise<any>;
@@ -18,7 +19,7 @@ function project(value: any): CodexProject {
     !value.id ||
     typeof value.name !== "string" ||
     !Array.isArray(value.roots) ||
-    value.roots.some((root: any) => typeof root?.path !== "string")
+    value.roots.some((root: any) => typeof root?.path !== "string" || !isAbsolute(root.path))
   ) {
     throw new Error("CODEX_PROJECT_RESPONSE_INVALID");
   }
@@ -37,8 +38,8 @@ export async function listCodexProjects(api: Pick<ProjectApi, "list">): Promise<
     const page = await api.list({ limit: 100, ...(cursor ? { cursor } : {}) });
     if (!Array.isArray(page?.data)) throw new Error("CODEX_PROJECT_RESPONSE_INVALID");
     result.push(...page.data.map(project));
-    cursor = page.nextCursor;
-    if (cursor) {
+    cursor = page.nextCursor ?? undefined;
+    if (cursor !== undefined) {
       if (typeof cursor !== "string" || seen.has(cursor)) throw new Error("CODEX_PROJECT_RESPONSE_INVALID");
       seen.add(cursor);
     }

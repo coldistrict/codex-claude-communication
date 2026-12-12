@@ -45,6 +45,16 @@ it("uses a stable creation key and refuses ambiguous roots, mismatches, and inva
   expect(api.create).toHaveBeenCalledTimes(3);
 });
 
+it.each([
+  { data: [{ ...project, roots: [{ path: "." }] }], nextCursor: null },
+  { data: [], nextCursor: false },
+  { data: [], nextCursor: 0 },
+])("stops on a malformed project page before routing or creating a project ($nextCursor)", async page => {
+  const api = { list: vi.fn().mockResolvedValue(page), create: vi.fn().mockResolvedValue({ project }) };
+  await expect(resolveCodexProject(api, cwd, "Duet")).rejects.toThrow("CODEX_PROJECT_RESPONSE_INVALID");
+  expect(api.create).not.toHaveBeenCalled();
+});
+
 function clientFixture(projectId: string | null, archiveErrors = false) {
   const guard = new ModelStartGuard();
   const client = new CodexAppServerClient({

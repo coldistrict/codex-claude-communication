@@ -81,8 +81,49 @@ try {
   await page.locator(".call-log button").first().click();
   await expect(page.getByRole("dialog")).toContainText("meets the supplied brief");
   await page.getByRole("button", {name:"Close contribution"}).click();
+
+  // The chooser can reply after the user has switched to an existing project.
+  // Neither a keyboard submission nor a late response should change the target.
+  let releasePicker!: () => void;
+  const pendingPicker = new Promise<void>(resolve => { releasePicker = resolve; });
+  await page.route("**/api/workspace/pick", async route => {
+    await pendingPicker;
+    await route.fulfill({ json: { canceled: false, path: root } });
+  });
+  await page.getByRole("button", { name: "New collaboration" }).click();
+  await goal.fill("Keep this draft while choosing its project.");
+  // A draft can survive closing the dialog. Relative file selections must
+  // survive reopening the same draft, but never resolve in a different folder.
+  const otherFolder = join(root, "Different course");
+  mkdirSync(otherFolder);
+  writeFileSync(join(otherFolder, "notes.txt"), "Other course notes");
+  writeFileSync(join(project, "notes.txt"), "Unselected course notes");
+  await folder.fill(otherFolder);
+  const settings = page.locator(".advanced-settings summary");
+  const files = page.locator("[name=attachmentPaths]");
+  await settings.click();
+  await files.fill("notes.txt");
+  await settings.click();
+  await goal.press("Escape");
+  await expect(page.getByRole("dialog")).toBeHidden();
+  await page.getByRole("button", { name: "New collaboration" }).click();
+  await expect(files).toHaveValue("notes.txt");
+  const pickerRequest = page.waitForRequest("**/api/workspace/pick");
+  await page.getByRole("button", { name: "Choose folder…" }).click();
+  await pickerRequest;
+  await expect(page.getByRole("button", { name: "Start collaboration" })).toBeDisabled();
+  await goal.press("Control+Enter");
+  await goal.press("Escape");
+  await expect(page.getByRole("dialog")).toBeHidden();
   await page.getByRole("button", {name:"Continue in project"}).click();
+  const pickerResponse = page.waitForResponse("**/api/workspace/pick");
+  releasePicker();
+  await (await pickerResponse).finished();
+  await page.unroute("**/api/workspace/pick");
+  await expect(goal).toHaveValue("Keep this draft while choosing its project.");
+  assert.equal(app.store.listRunIds().length, 2);
   await expect(folder).toHaveValue(project);
+  await expect(files).toHaveValue("");
   await expect(page.locator("[name=includeAnswer]")).toBeChecked();
   await expect(page.locator("[name=claudeModel]")).toHaveValue("claude-opus-5-5");
   await goal.fill("Make a checklist for the next course.");
@@ -92,6 +133,8 @@ try {
   await expect(page.locator(".run-item")).toHaveCount(3);
   const saved = app.store.projection(app.store.listRunIds()[0]!);
   assert.equal(saved.goal?.projectContext,project);
+  assert.deepEqual(saved.goal?.attachments, []);
+  assert.ok(!saved.planning?.context.some(entry => entry.content.includes("Unselected course notes")));
   assert.ok(saved.planning?.context.some(entry => entry.source.startsWith("Earlier answer")));
   await page.getByRole("searchbox").fill("checklist");
   await expect(page.locator(".run-item")).toHaveCount(1);

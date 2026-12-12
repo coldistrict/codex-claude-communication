@@ -1,11 +1,22 @@
+import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import type { GoalPacket, PlanningEvidence, DocumentRevision } from '@collab/contracts';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { assessConditions, reviewsForDocument, type GoalPacket, type PlanningEvidence, type RunProjection } from '@collab/contracts';
 import { redactSecrets } from '@collab/security';
 
+const FILE_LIMIT = 64_000;
+const TOTAL_FILE_LIMIT = 160_000;
+
+export function assertPlanningContextPath(local: string): void {
+  if (local.startsWith(`..${sep}`) || local === '..' || isAbsolute(local) ||
+    /(^|[/\\])(\.env[^/]*|credentials[^/]*|auth\.json|.*\.(pem|key))$/i.test(local)) {
+    throw new Error('CONTEXT_PATH_FORBIDDEN');
+  }
+}
+
 /** Fixed evidence packet shared by both models. No provider receives filesystem tools. */
-export function collectPlanningContext(goal: GoalPacket, previous?: DocumentRevision): { context: PlanningEvidence[]; notes: string[] } {
+export function collectPlanningContext(goal: GoalPacket, previous?: RunProjection): { context: PlanningEvidence[]; notes: string[] } {
   const context: PlanningEvidence[] = [];
   const notes = ['Sources are read-only snapshots. No shell commands or web research run in the planning path. Claims beyond these sources must be marked as assumptions, inferences, or unsupported.'];
   const root = goal.projectContext;
@@ -15,29 +26,60 @@ export function collectPlanningContext(goal: GoalPacket, previous?: DocumentRevi
   };
   add('User brief and constraints', [goal.goal, ...goal.constraints].join('\n'), 'supplied');
   if (goal.continuation) {
-    if (!previous || previous.revision !== goal.continuation.revision) throw new Error('PROJECT_ANSWER_UNAVAILABLE');
-    const content = [previous.title, previous.body, ...previous.assumptions, ...previous.nextSteps, ...previous.unresolved].join('\n');
-    if (Buffer.byteLength(content) > 64_000) throw new Error('PROJECT_ANSWER_TOO_LARGE');
-    add('Earlier answer · revision ' + previous.number + ' (unverified context)', content, 'supplied');
+    const planning = previous?.planning;
+    const doc = planning?.documents.at(-1);
+    if (!previous?.completedAt || !previous.goal || previous.runId !== goal.continuation.runId ||
+        !planning || !doc || doc.revision !== goal.continuation.revision) throw new Error('PROJECT_ANSWER_UNAVAILABLE');
+    // Carry the verdict on this exact answer. Never include prior files, prompts
+    // or a chain of earlier answers, or make past requirements binding again.
+    const reviews = reviewsForDocument(planning, doc);
+    const conditions = assessConditions(previous.goal.completionEvidence, doc, reviews, true);
+    const content = [
+      doc.title, doc.body, ...doc.assumptions, ...doc.nextSteps,
+      ...new Set([...doc.unresolved, ...planning.issues]),
+      `Earlier result: ${previous.state}. Agreement: ${planning.agreement}. Fulfillment: ${planning.fulfillment}.`,
+      ...conditions.map(c => `Earlier requirement: ${c.condition} — ${c.status}. ${c.reason}`),
+      ...reviews.flatMap(r => [
+        `${r.reviewer} review: ${r.verdict}. ${r.rationale}`,
+        ...r.objections.map(o => `${r.reviewer} (${o.severity}): ${o.issue} Suggested correction: ${o.correction}`),
+      ]),
+    ].join('\n');
+    if (Buffer.byteLength(content) > FILE_LIMIT) throw new Error('PROJECT_ANSWER_TOO_LARGE');
+    add('Earlier answer · revision ' + doc.number + ' (unverified context)', content, 'supplied');
+    notes.push('The earlier answer, requirements and review are background. Assess this task against its own brief and required conditions.');
   }
   if (!root) return { context, notes };
-  const names = readdirSync(root).filter(n => !n.startsWith('.') && !['node_modules','vendor','dist','build'].includes(n)).slice(0,100);
-  add('Selected project: top-level inventory', names.join('\n'), 'observed');
-  const selected = [...new Set([...(goal.attachments ?? []).map(a => a.path), ...names.filter(n => /^(readme)(\.(md|txt))?$/i.test(n))])];
+  const names = readdirSync(root).filter(n => !n.startsWith('.') && !['node_modules','vendor','dist','build'].includes(n));
+  add('Selected project: top-level inventory', names.slice(0, 100).join('\n'), 'observed');
+  if (names.length > 100) notes.push('The top-level inventory is limited to the first 100 names.');
+  const attachments = new Map(goal.attachments?.map(a => [a.path, a]));
+  const readmes = names.filter(n => /^readme(\.(md|txt))?$/i.test(n));
+  const selected = new Set([...attachments.keys(), ...readmes]);
   let total = 0;
   for (const name of selected) {
     const path = isAbsolute(name) ? name : resolve(root, name);
     const local = relative(root, path);
-    if (local.startsWith(`..${sep}`) || local === '..' || isAbsolute(local) || /(^|[/\\])(\.env[^/]*|credentials[^/]*|auth\.json|.*\.(pem|key))$/i.test(local)) throw new Error('CONTEXT_PATH_FORBIDDEN');
+    assertPlanningContextPath(local);
     const stat = lstatSync(path);
     if (stat.isSymbolicLink() || realpathSync(path) !== path || !stat.isFile()) throw new Error('CONTEXT_SYMLINK_OR_NOT_FILE');
-    if (stat.size > 64_000 || total + stat.size > 160_000) { notes.push(`Source omitted because it exceeds the context budget: ${local}`); continue; }
-    const bytes = readFileSync(path);
-    const attached = goal.attachments?.find(a => a.path === name);
-    if (attached && createHash('sha256').update(bytes).digest('hex') !== attached.sha256) throw new Error(`CONTEXT_CHANGED:${local}`);
-    if (bytes.includes(0)) { notes.push(`Binary source omitted: ${local}`); continue; }
+    const label = redactSecrets(local);
+    const attached = attachments.get(name);
+    // Validate explicit selections even if the packet has no room for their contents.
+    const bytes = stat.size <= FILE_LIMIT ? readFileSync(path) : null;
+    if (attached && (attached.size !== stat.size ||
+      (bytes && createHash('sha256').update(bytes).digest('hex') !== attached.sha256))) {
+      throw new Error(`CONTEXT_CHANGED:${label}`);
+    }
+    if (!bytes || bytes.length > FILE_LIMIT || total + bytes.length > TOTAL_FILE_LIMIT) {
+      notes.push(`Source omitted because it exceeds the context budget: ${label}`);
+      continue;
+    }
+    if (bytes.includes(0) || !isUtf8(bytes)) {
+      notes.push(`Binary source omitted: ${label}`);
+      continue;
+    }
     total += bytes.length;
-    add(local, bytes.toString('utf8'), 'observed');
+    add(label, bytes.toString('utf8'), 'observed');
   }
   return { context, notes };
 }

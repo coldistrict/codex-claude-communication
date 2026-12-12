@@ -12,10 +12,11 @@ const root = mkdtempSync(join(tmpdir(), "collab-ui-regressions-"));
 const evidence = resolve("artifacts/ui-review-2026-09-05");
 mkdirSync(evidence, { recursive: true });
 let clarify = false;
+let alwaysReject = false;
 const app = createCollabServer({
   stateFile: join(root, "events.sqlite"),
   uiDirectory: resolve("packages/ui/dist"),
-  planning: { codexBinary: "/unused", portFactory: () => fixturePort({ reject: true, clarify }) },
+  planning: { codexBinary: "/unused", portFactory: () => fixturePort({ reject: true, clarify, alwaysReject }) },
 });
 const address = await app.listen();
 const browser = await chromium.launch({ headless: true });
@@ -47,6 +48,32 @@ try {
   await expect(page.getByLabel("Document revision")).toHaveValue("2");
   await expect(page.locator(".planning-status")).toContainText("Both approved");
   await expect(page.locator(".timeline-history")).not.toHaveAttribute("open");
+
+  // A second Finder launch shares the browser's cookie. Both tabs must still
+  // be able to submit actions, even after one rotates the session on reload.
+  const other = await context.newPage();
+  await other.goto(address.url + "/#" + app.sessions.launchCapability());
+  await expect(other.locator("#run-goal-heading")).toBeVisible();
+  const rejectedReads: string[] = [];
+  context.on("response", response => {
+    const path = new URL(response.url()).pathname;
+    if (response.status() === 403 && (path === "/session/restore" || response.request().method() === "GET")) {
+      rejectedReads.push(path);
+    }
+  });
+  for (let i = 0; i < 5; i++) {
+    await Promise.all([page.reload(), other.reload()]);
+    for (const tab of [page, other]) {
+      await expect(tab.locator(".stream-badge")).toHaveText("Live");
+      await expect(tab.locator("#run-goal-heading")).toHaveText("Create the first review fixture.");
+    }
+  }
+  assert.deepEqual(rejectedReads, []);
+  for (const tab of [page, other]) {
+    await tab.getByRole("button", { name: "Export Markdown", exact: true }).click();
+    await expect(tab.locator(".export-note")).toBeVisible();
+  }
+  await other.close();
 
   // Closing with Escape keeps all draft fields and expanded context controls.
   const newButton = page.getByRole("button", { name: "New collaboration", exact: true });
@@ -88,6 +115,8 @@ try {
   });
   await page.getByRole("button", { name: "Start collaboration", exact: true }).click();
   await expect(page.getByRole("button", { name: "Starting…", exact: true })).toBeDisabled();
+  await expect(goal).toBeDisabled();
+  await expect(conditions).toBeDisabled();
   await goal.press("Control+Enter");
   assert.equal(posts, 1);
   release();
@@ -133,6 +162,20 @@ try {
   const progress = planningStages(paused);
   assert.equal(progress.stages[0]!.status, "partial");
   assert.equal(progress.now, null);
+  const alert = page.locator(".banner-error");
+  await page.route("**/actions/**", route => route.abort("connectionfailed"));
+  const answer = page.getByLabel(/^Your answer/);
+  await answer.fill("Two hours.");
+  await answer.press("Control+Enter");
+  await expect(alert).toContainText("could not be confirmed");
+  await expect(answer).toHaveValue("Two hours.");
+  await alert.getByRole("button", { name: "Dismiss" }).click();
+  await page.unroute("**/actions/**");
+  await page.route("**/cancel", route => route.abort("connectionfailed"));
+  await page.locator(".run-header").getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(alert).toContainText("could not be confirmed");
+  await alert.getByRole("button", { name: "Dismiss" }).click();
+  await page.unroute("**/cancel");
   await page.locator(".run-header").getByRole("button", { name: "Cancel", exact: true }).click();
   await page.getByRole("heading", { name: "No completed document" }).waitFor();
   await expect(page.locator(".document-pending")).toContainText("ended before a document was produced");
@@ -141,6 +184,28 @@ try {
   await expect(page.locator(".document-pending .skeleton")).toHaveCount(0);
   await page.getByText("Workflow history", { exact: true }).click();
   await expect(page.locator(".timeline .spinner")).toHaveCount(0);
+
+  // The details shortcut must authorize the requested revision, even though
+  // the first button on this card would permanently accept the partial result.
+  clarify = false;
+  alwaysReject = true;
+  await newButton.click();
+  await goal.fill("Review the remaining disagreement.");
+  await goal.press("Control+Enter");
+  const focus = page.getByLabel("Specific issue for the final revision");
+  await focus.fill("Recheck the time available.");
+  await focus.press("Control+Enter");
+  await expect(page.getByLabel("Document revision")).toHaveValue("3");
+  await expect(page.locator(".planning-status")).toContainText("Partial result");
+  const extended = app.store.projection(app.store.listRunIds()[0]!);
+  assert.equal(extended.planning?.extensionFocus, "Recheck the time available.");
+  assert.equal(extended.planning?.documents.length, 3);
+  await page.route("**/export", route => route.abort("connectionfailed"));
+  await page.getByRole("button", { name: "Export Markdown", exact: true }).click();
+  await expect(alert).toContainText("could not be confirmed");
+  await expect(page.locator(".export-note")).toHaveCount(0);
+  await alert.getByRole("button", { name: "Dismiss" }).click();
+  await page.unroute("**/export");
 
   // Exercise the mobile history disclosure and verify selection collapses it.
   await page.setViewportSize({ width: 390, height: 844 });
