@@ -1,5 +1,5 @@
 import { Copy, Check, FileText } from "lucide-preact";
-import type { PlanningReview, ProviderRole, RunProjection } from "@collab/contracts";
+import { assessConditions, reviewsForDocument, type PlanningReview, type ProviderRole, type RunProjection } from "@collab/contracts";
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { Icon, PROVIDER_NAME, ProviderMark, formatClock, humanize } from "./ui.tsx";
@@ -116,9 +116,8 @@ export interface Stage {
 const ROLES: ProviderRole[] = ["codex", "claude"];
 
 /**
- * Derives the visible workflow from recorded planning steps. Steps are keyed
- * by context version; answering a clarification restarts the sequence, so
- * only the current version's steps count. At most one item is "active":
+ * A clarification restarts drafts and reviews, but a posted document is
+ * reused for the new reviews. At most one item is "active":
  * provider work is serialized, so the most recently claimed working worker is
  * the one actually running.
  */
@@ -130,6 +129,10 @@ export function planningStages(run: RunProjection): { stages: Stage[]; now: stri
       .filter((s) => s.key.startsWith(prefix) && !["usage", "provider_response"].includes(s.phase))
       .map((s) => s.key.slice(prefix.length)),
   );
+  for (const doc of p.documents) {
+    done.add(`document:${doc.number}`);
+    for (const review of reviewsForDocument(p, doc)) done.add(`review:${doc.number}:${review.reviewer}`);
+  }
   const paused = run.actions.length > 0 || Boolean(run.completedAt) ||
     ["paused", "cancelled", "failed", "preflight_blocked", "billing_integrity_unknown"].includes(run.state);
   const current = paused
@@ -347,9 +350,7 @@ export function PlanningView({ run, onExport, connected }: { connected: boolean;
   const heading = !connected ? "Waiting for updates" : !active ? "Checking readiness" : active.key === "proposal" ? "Writing independent drafts" : active.key === "cross" ? "Comparing the two drafts" : "Combining the best ideas";
   const doc = p.documents.find((d) => d.number === revisionNumber) ?? current;
   const historical = Boolean(doc && current && doc.number !== current.number);
-  const reviews = doc
-    ? p.reviews.filter((r) => r.revision === doc.revision && (r.contextVersion ?? 0) === p.answers.length)
-    : [];
+  const reviews = doc ? reviewsForDocument(p, doc) : [];
   const usage = p.steps.filter((s) => s.phase === "usage");
   const rejected = p.steps.filter((s) => s.phase === "output_rejected");
   const attempts = Object.values(run.budgets.provider).reduce((n, b) => n + b.consumed, 0);
@@ -379,22 +380,17 @@ export function PlanningView({ run, onExport, connected }: { connected: boolean;
           : "Disagreement recorded"
         : run.completedAt ? (reviews.length ? "Not approved" : "Not reviewed") : "Pending";
   const agreementTone = agreement === "agreed" ? "ok" : agreement === "disagreed" ? "warn" : "muted";
-  const conditions = run.goal?.completionEvidence ?? [];
-  const fulfillment = historical
-    ? conditions.some((condition) => doc?.conditions.some((entry) => entry.condition === condition && entry.status === "unmet") ||
-      reviews.some((review) => review.conditions.some((entry) => entry.condition === condition && entry.status === "unmet")))
-      ? "unmet"
-      : conditions.every((condition) => doc?.conditions.some((entry) => entry.condition === condition && entry.status === "met") &&
-        ROLES.every((role) => reviews.some((review) => review.reviewer === role && review.conditions.some((entry) => entry.condition === condition && entry.status === "met"))))
-        ? "met" : "unknown"
-    : p.fulfillment;
+  const conditions = assessConditions(run.goal?.completionEvidence ?? [], doc, reviews, historical || !!run.completedAt);
+  const fulfillment = conditions.some(c => c.status === "unmet") ? "unmet"
+    : conditions.every(c => c.status === "met") ? "met"
+    : conditions.some(c => c.status === "pending") ? "pending" : "unconfirmed";
   const fulfillmentLabel = !conditions.length
     ? "None required"
     : fulfillment === "met"
       ? "All met"
       : fulfillment === "unmet"
         ? "Unmet"
-        : run.completedAt ? "Not confirmed" : "Pending";
+        : fulfillment === "pending" ? "Pending" : "Not confirmed";
   const fulfillmentTone = !conditions.length
     ? "muted"
     : fulfillment === "met"
@@ -482,21 +478,17 @@ export function PlanningView({ run, onExport, connected }: { connected: boolean;
                 <section class="doc-section">
                   <h3>Required conditions</h3>
                   <ul class="conditions">
-                    {conditions.map((condition) => {
-                      const c = doc.conditions.find((entry) => entry.condition === condition);
-                      const status = c?.status ?? "unconfirmed";
-                      return (
-                        <li key={condition} class={`condition condition-${status}`}>
-                          <span class={`badge badge-${status === "met" ? "ok" : status === "unmet" ? "bad" : "muted"}`}>
-                            {status}
-                          </span>
-                          <div>
-                            <p>{condition}</p>
-                            <p class="condition-reason">{c?.reason ?? "No fulfillment assessment returned"}</p>
-                          </div>
-                        </li>
-                      );
-                    })}
+                    {conditions.map(({ condition, status, reason }) => (
+                      <li key={condition} class={`condition condition-${status}`}>
+                        <span class={`badge badge-${status === "met" ? "ok" : status === "unmet" ? "bad" : "muted"}`}>
+                          {status}
+                        </span>
+                        <div>
+                          <p>{condition}</p>
+                          <p class="condition-reason">{reason}</p>
+                        </div>
+                      </li>
+                    ))}
                   </ul>
                 </section>
               ) : null}

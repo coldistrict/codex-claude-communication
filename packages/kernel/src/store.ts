@@ -14,7 +14,7 @@ import {
 import { canonicalJson, digest, newId, sha256 } from "./canonical.ts";
 import { KernelError } from "./errors.ts";
 import { replay } from "./projection.ts";
-import { validateDocument, validateReview } from './documents.ts';
+import { validateDocument, validateReview, validateRevisionContent } from './documents.ts';
 import type { UsageRecord } from "./overhead.ts";
 
 const GENESIS_HASH = "0".repeat(64);
@@ -647,14 +647,7 @@ export class EventStore {
         const doc = payload.document;
         validateDocument(doc, projection.goal!.completionEvidence, p.context.map(e => e.id));
         if (!projection.barrierReleased || doc.author !== command.actor || doc.number !== p.documents.length + 1 || doc.number > (p.extensionFocus ? 3 : 2)) throw new Error('DOCUMENT_SEQUENCE_INVALID');
-        if (p.documents.some(d => d.revision === doc.revision) || p.documents.at(-1)?.body === doc.body) throw new Error('DOCUMENT_REVISION_UNCHANGED');
-        const currentCrossObjections = p.steps.filter(s => s.phase === 'cross_review' && s.key.startsWith(`${p.answers.length}|`)).flatMap(s => (s.output as any).objections ?? []);
-        if (!p.documents.length && currentCrossObjections.some(o => o.severity === 'material' && !doc.dispositions.some((d: any) => d.objectionId === o.id))) throw new Error('DOCUMENT_DROPPED_CROSS_REVIEW');
-        const previous = p.documents.at(-1);
-        if (previous) {
-          const objections = p.reviews.filter(r => r.revision === previous.revision).flatMap(r => r.objections.filter(o => o.severity === 'material'));
-          if (objections.some(o => !doc.dispositions.some((d: any) => d.objectionId === o.id))) throw new Error('DOCUMENT_DROPPED_OBJECTION');
-        }
+        validateRevisionContent(p, doc);
       }
       if (command.type === 'document_reviewed') {
         const doc = p.documents.at(-1);

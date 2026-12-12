@@ -29,13 +29,15 @@ If the bundled runtime reports a missing Claude login, `npm run login:claude` la
 4. Click **Start collaboration**. **Live activity** shows the current provider, next step and calls used. The first pass normally takes seven calls. Select a row in **Call history** to read that response or reopen a saved native session. **Needs attention** collects tasks waiting for a decision.
 5. Read the result, evidence, open questions and reviewer feedback. Revisit earlier revisions, copy the answer or use **Export Markdown** for a document and audit history. Searching the sidebar matches project names, folders, briefs and document titles.
 
-A request for material changes triggers a revised document and fresh reviews. One revision cycle is automatic. A structurally invalid response gets one correction attempt, charged to the same budget. **Retry collaboration** resumes a paused task at the failed stage. If an issue remains you can use **Extend budget** to authorize a final revision and describe the specific issue. The app preserves unresolved disagreements.
+The first pass needs at least four calls for the author and three for the other reviewer. The default is nine calls per provider, with a combined limit of 16. A structurally invalid response gets one correction attempt if the remaining budget can cover it and finish the round. **Retry collaboration** resumes a paused task at the failed stage.
+
+Duet can revise the document once automatically. If an issue remains, **Extend budget** lets you specify a focus for one final revision and adds three calls per provider within the combined limit. Each revision needs at least three calls to write and review. If they will not fit, Duet saves the current document and offers **Keep partial result**.
 
 Provider agreement, required conditions and evidence are assessed separately. Two reviewers can agree on a claim that is wrong. Verify consequential claims against the source material.
 
 ## Project history
 
-Each new automatic project has its own folder under `<state>/projects`. Automatic reuse matches the complete trimmed brief in the most recently created matching folderless task. A shared title or similar wording is insufficient. Matching alone shares no previous answers or source files. Continuing an answer records the exact revision included as unverified context.
+Each new automatic project has its own folder under `<state>/projects`. Automatic reuse matches the complete trimmed brief in the most recently created matching folderless task. A shared title or similar wording is insufficient. Matching alone shares no previous answers or source files. Changing the draft's folder clears selected files. Opting to include an earlier answer carries its exact revision, requirements, reviewer feedback and unresolved issues as unverified context. The new task checks the required conditions you enter for it.
 
 Duet groups tasks by canonical folder. Codex project lookup checks every results page for that exact folder and creates a project when none exists. It rejects ambiguous matches and checks the returned project ID before starting a turn. Both providers use task-specific titles and the same working directory. Independent drafts and reviews keep separate provider sessions so they do not inherit each other’s context.
 

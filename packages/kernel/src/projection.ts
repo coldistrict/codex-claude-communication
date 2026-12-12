@@ -3,6 +3,7 @@ import {
   TERMINAL_RUN_STATES,
   type ActionCard,
   type GoalPacket,
+  type PlanningProjection,
   type ProviderRole,
   type PublicPacket,
   type RunProjection,
@@ -64,6 +65,16 @@ function provider(actor: string): actor is ProviderRole {
 
 function replaceAction(actions: ActionCard[], card: ActionCard): ActionCard[] {
   return [...actions.filter((action) => action.id !== card.id), card];
+}
+
+// Reviews apply to one document and one set of user answers. Their history
+// stays available, but their conclusions cannot describe a new review.
+function resetReview(planning: PlanningProjection): void {
+  planning.status = "working";
+  planning.agreement = "pending";
+  planning.fulfillment = "pending";
+  planning.evidenceStatus = "not_assessed";
+  planning.issues = [];
 }
 
 export function applyEvent(current: RunProjection, event: StoredEvent): RunProjection {
@@ -220,9 +231,7 @@ export function applyEvent(current: RunProjection, event: StoredEvent): RunProje
       break;
     case 'document_posted':
       next.planning!.documents.push(payload.document);
-      next.planning!.status = 'working';
-      next.planning!.agreement = 'pending';
-      next.planning!.fulfillment = 'pending';
+      resetReview(next.planning!);
       next.signoffs = {};
       next.state = 'verifying';
       break;
@@ -232,7 +241,7 @@ export function applyEvent(current: RunProjection, event: StoredEvent): RunProje
       break;
     case 'clarification_answered':
       next.planning!.answers.push({ cardId: payload.cardId, question: payload.question, answer: payload.answer });
-      next.planning!.status = 'working'; next.planning!.agreement = 'pending'; next.planning!.fulfillment = 'pending';
+      resetReview(next.planning!);
       next.openings = { codex: null, claude: null }; next.barrierReleased = false;
       next.actions = next.actions.filter(a => a.id !== payload.cardId);
       next.state = 'negotiating';

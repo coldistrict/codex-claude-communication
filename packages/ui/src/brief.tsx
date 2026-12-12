@@ -12,6 +12,7 @@ import {
   Sparkles,
 } from "lucide-preact";
 import type { RunProjection } from "@collab/contracts";
+import { readWithSession } from "./session.ts";
 import { byProject, projectName } from "./projects.tsx";
 import { ProviderMark } from "./ui.tsx";
 
@@ -143,7 +144,7 @@ export function Destination({
   useEffect(() => {
     if (!active) return;
     const controller = new AbortController();
-    fetch("/api/projects", { signal: controller.signal })
+    readWithSession("/api/projects", { signal: controller.signal })
       .then(async (r) => {
         if (r.ok) setNative(await r.json());
       })
@@ -243,7 +244,7 @@ export function Destination({
             value="yes"
             defaultChecked={selected.runId === continueId}
           />
-          <span>Include the last answer from “{selected.planning.documents.at(-1)?.title}” as context</span>
+          <span>Include the last answer from “{selected.planning.documents.at(-1)?.title}” and its requirements and review as context</span>
         </label>
       ) : null}
     </>

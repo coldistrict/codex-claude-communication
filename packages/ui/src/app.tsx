@@ -2,10 +2,12 @@ import { ChevronRight, CornerDownRight, Folder, Layers, Radio, SlidersHorizontal
 import { DuetMark, ProjectHistory, projectName } from "./projects.tsx";
 import { BriefHeader, Examples, ModelFields, Destination, Guide, HowItWorks } from "./brief.tsx";
 import { ActivityRail } from "./activity.tsx";
+import { bootstrap, readWithSession, waitForStream, withSessionLock } from "./session.ts";
 import { PlanningView } from "./planning-view.tsx";
 import { Icon, PROVIDER_NAME, ProviderMark, StatusPill, formatClock, humanize, relativeTime, runStatus } from "./ui.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
+import { DEFAULT_PLANNING_CALL_LIMIT, MIN_PLANNING_CALLS_PER_PROVIDER } from "@collab/contracts";
 import type {
   ActionCard,
   AgentActivityEntry,
@@ -90,26 +92,6 @@ function readTheme(): Theme {
   }
 }
 
-async function bootstrap(): Promise<string> {
-  const capability = window.location.hash.slice(1);
-  const response = await fetch(capability ? "/bootstrap" : "/session/restore", {
-    method: "POST",
-    credentials: "same-origin",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(capability ? { capability } : {}),
-  });
-  if (capability) history.replaceState(null, "", `${location.pathname}${location.search}`);
-  if (!response.ok) {
-    throw new Error(
-      capability
-        ? "This launch link is invalid, expired, or already used. Open Duet.command again for a new link."
-        : "This browser's dashboard session is missing or expired. Double-click Open Duet.command or open the full launch link shown when you start the app.",
-    );
-  }
-  const body = await response.json();
-  return body.csrf;
-}
-
 // HTTP replies and live events can arrive in either order. Accept same-sequence
 // sidecar updates, but never let a delayed reply roll recorded progress back.
 function mergeRun(runs: RunProjection[], incoming: RunProjection): RunProjection[] {
@@ -118,9 +100,14 @@ function mergeRun(runs: RunProjection[], incoming: RunProjection): RunProjection
 }
 
 const ERROR_MESSAGES: Record<string, string> = {
+  SESSION_MISSING: "Reopen Duet to restore your browser session, then try again.",
+  SESSION_INVALID_OR_EXPIRED: "Your session has expired. Reopen Duet to sign in again.",
+  CSRF_REJECTED: "The browser session changed in another tab. Try again.",
+  PLANNING_BUDGET_TOO_SMALL: `Allow at least ${MIN_PLANNING_CALLS_PER_PROVIDER} calls per provider for the first document and both reviews.`,
   ATTACHMENT_TOO_LARGE: "A selected file exceeds 64 KB. Choose a smaller file or paste an excerpt into your brief.",
   ATTACHMENT_PROJECT_REQUIRED: "Choose the project folder containing your selected files.",
   CONTEXT_SYMLINK_OR_NOT_FILE: "Select the original text file inside this folder. Links are excluded.",
+  CONTEXT_PATH_FORBIDDEN: "Remove credential files and private keys from your selection. Choose a text file without secrets.",
   PLANNING_PROJECT_UNAVAILABLE: "This project folder has moved or is unavailable. Restore the folder or choose another project.",
   PROJECT_ANSWER_UNAVAILABLE: "The earlier answer could not be loaded. Choose another project or remove the earlier answer.",
   INVALID_PROJECT_SELECTION: "Choose a saved project or provide a different folder.",
@@ -368,16 +355,17 @@ function ActionDrawer({
                 }
                 onKeyDown={(event) => {
                   if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-                    const label = action.actions[0];
-                    if (label && (details[action.id] ?? "").trim()) {
-                      event.preventDefault();
-                      onAction(action, label, details[action.id]);
+                    event.preventDefault();
+                    const label = action.requiresDetailsFor?.length === 1 ? action.requiresDetailsFor[0] : undefined;
+                    if (label && action.actions.includes(label) && event.currentTarget.value.trim() && !event.repeat) {
+                      onAction(action, label, event.currentTarget.value);
                     }
                   }
                 }}
               />
               <small>
-                Required for: {action.requiresDetailsFor.join(", ")}. Press ⌘↵ to send.
+                Required for: {action.requiresDetailsFor.join(", ")}.
+                {action.requiresDetailsFor.length === 1 && ` ⌘ / Ctrl + Enter selects “${action.requiresDetailsFor[0]}”.`}
               </small>
             </label>
           ) : null}
@@ -507,6 +495,7 @@ function Composer(props: ComposerProps) {
   );
   return (
     <form class="composer" onSubmit={onSubmit} aria-busy={submitting}>
+      <fieldset class="composer-fields" disabled={submitting}>
       {legacyDemo ? workspaceField : null}
       <div class="brief-box">
       <label class="goal-field">
@@ -661,7 +650,8 @@ function Composer(props: ComposerProps) {
             <SlidersHorizontal size={16} /> Context and limits
           </summary>
           <p class="settings-intro">
-            Both models get the same context. A review can trigger one automatic revision. You can request one final revision.
+            Both models get the same context. Each revision needs at least three calls, including both reviews.
+            The combined limit is {DEFAULT_PLANNING_CALL_LIMIT} calls, including corrections.
           </p>
           <div class="settings-grid">
             <label class="toggle-row settings-wide">
@@ -672,9 +662,10 @@ function Composer(props: ComposerProps) {
             </label>
             <label class="settings-wide">
               Selected text files (one path within the optional project per line)
-              <textarea name="attachmentPaths" rows={3} placeholder="requirements.md" />
+              {/* A relative path belongs only to the folder where it was selected. */}
+              <textarea key={workspace.trim() || projectRunId} name="attachmentPaths" rows={3} placeholder="requirements.md" />
               <small>
-                Choose text files up to 64 KB each. Duet saves redacted snapshots and skips binary files
+                Changing folders clears this list. Choose text files up to 64 KB each. Duet saves redacted snapshots and skips binary files
                 or files beyond the combined 160 KB limit.
               </small>
             </label>
@@ -684,8 +675,8 @@ function Composer(props: ComposerProps) {
               <small>Each condition is checked explicitly by both reviewers before the answer counts as ready.</small>
             </label>
             <label>
-              Provider calls per provider (default 9)
-              <input name="perProvider" type="number" min={1} max={12} />
+              Calls per provider (minimum {MIN_PLANNING_CALLS_PER_PROVIDER}, default 9)
+              <input name="perProvider" type="number" min={MIN_PLANNING_CALLS_PER_PROVIDER} max={12} />
             </label>
             <label>
               Stop after provider work (minutes, default 12)
@@ -694,6 +685,7 @@ function Composer(props: ComposerProps) {
           </div>
         </details>
       )}
+      </fieldset>
       {submitError ? (
         <p class="composer-error" ref={errorRef} role="alert" tabIndex={-1}>
           {Icon.alert({ size: 16 })}<span>{submitError}</span>
@@ -707,7 +699,7 @@ function Composer(props: ComposerProps) {
             : "Read-only sources. Both subscriptions are checked before work starts."}
         </small>
         <div class="composer-submit">
-          <button class="btn btn-primary btn-lg" type="submit" disabled={!csrf || submitting}>
+          <button class="btn btn-primary btn-lg" type="submit" disabled={!csrf || submitting || workspacePickerOpen}>
             {submitting ? <><span class="spinner" aria-hidden="true" /> Starting…</> : <>Start collaboration {Icon.arrow({ size: 16 })}</>}
           </button>
           <small class="shortcut-hint">⌘ / Ctrl + Enter to start</small>
@@ -1497,6 +1489,7 @@ export function App() {
   const [connected, setConnected] = useState(false);
   const [workspacePickerError, setWorkspacePickerError] = useState("");
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
+  const pickerVersion = useRef(0);
   const [readableRootsText, setReadableRootsText] = useState("");
   const [readableRootsTouched, setReadableRootsTouched] = useState(false);
   const [theme, setTheme] = useState<Theme>(readTheme);
@@ -1518,16 +1511,21 @@ export function App() {
     }
   }, [theme]);
 
+  function dismissPicker() {
+    pickerVersion.current++;
+    setWorkspacePickerOpen(false);
+    setWorkspacePickerError("");
+  }
+
   function changeProject(id: string, path: string) {
+    dismissPicker();
     setContinueId("");
     setProjectRunId(id);
     setWorkspace(path);
   }
 
   function applyWorkspace(path: string): void {
-    setContinueId("");
-    setProjectRunId("");
-    setWorkspace(path);
+    changeProject("", path);
     if (!legacyDemo || readableRootsTouched) return;
     const trimmed = path.replace(/\/+$/, "");
     const parent = trimmed.split("/").slice(0, -1).join("/");
@@ -1575,9 +1573,7 @@ export function App() {
     const runId = selected?.runId;
     if (!runId || !csrf) return;
     let cancelled = false;
-    fetch(`/api/runs/${encodeURIComponent(runId)}/activity`, {
-      credentials: "same-origin",
-    })
+    readWithSession(`/api/runs/${encodeURIComponent(runId)}/activity`)
       .then(async (response) => (response.ok ? response.json() : { entries: [], identity: {} }))
       .then(
         (body: {
@@ -1630,9 +1626,7 @@ export function App() {
       return;
     }
     let cancelled = false;
-    fetch(`/api/runs/${encodeURIComponent(selected.runId)}/advisor`, {
-      credentials: "same-origin",
-    })
+    readWithSession(`/api/runs/${encodeURIComponent(selected.runId)}/advisor`)
       .then(async (response) => (response.ok ? response.json() : null))
       .then((body) => {
         if (!cancelled && body) setAdvisorView(body);
@@ -1647,21 +1641,43 @@ export function App() {
     // adviser view is refetched for same-sequence terminal outcomes.
   }, [selected, advisorEnabled, advisorTriggerCount, csrf]);
 
-  async function askAdvisor(): Promise<void> {
-    if (!selected) return;
-    const response = await fetch(`/api/runs/${encodeURIComponent(selected.runId)}/advisor/ask`, {
+  // A second tab can rotate the shared HttpOnly cookie. Only retry when the
+  // service explicitly rejected CSRF before dispatch. A lost reply may mean
+  // an action already ran, so never replay it after a network failure.
+  const restoring = useRef<Promise<string> | null>(null);
+  async function post(path: string, payload: unknown = {}): Promise<Response> {
+    const body = JSON.stringify(payload);
+    const send = (token: string) => fetch(path, {
       method: "POST",
       credentials: "same-origin",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Collab-CSRF": csrf,
-      },
-      body: "{}",
+      headers: { "Content-Type": "application/json", "X-Collab-CSRF": token },
+      body,
     });
-    if (!response.ok) {
-      const body = await response.json().catch(() => ({}));
-      setNotice(describeError(body.error, "The adviser request could not be recorded."));
+    const response = await send(csrf);
+    if (response.status !== 403 || (await response.clone().json()).error !== "CSRF_REJECTED") {
+      return response;
     }
+    restoring.current ??= withSessionLock(() => bootstrap("")).finally(() => { restoring.current = null; });
+    const token = await restoring.current;
+    setCsrf(token);
+    return send(token);
+  }
+
+  async function runAction<T>(path: string, failure: string, payload?: unknown): Promise<T | null> {
+    if (!selected) return null;
+    try {
+      const response = await post(`/api/runs/${encodeURIComponent(selected.runId)}/${path}`, payload);
+      const body = await response.json();
+      if (response.ok) return body;
+      setNotice(describeError(body.error, failure));
+    } catch {
+      setNotice("The action could not be confirmed. Check the latest status before trying again.");
+    }
+    return null;
+  }
+
+  async function askAdvisor(): Promise<void> {
+    await runAction("advisor/ask", "The adviser request could not be recorded.");
   }
 
   async function refresh(): Promise<void> {
@@ -1706,39 +1722,50 @@ export function App() {
   useEffect(() => {
     let events: EventSource | null = null;
     let disposed = false;
-    bootstrap()
-      .then(async (token) => {
-        setCsrf(token);
-        await refresh();
-        if (disposed) return;
-        events = new EventSource("/api/events", { withCredentials: true });
-        events.addEventListener("ready", () => {
-          setConnected(true);
-          // Close the initial fetch/subscribe gap and recover any missed events on reconnect.
-          void refresh().catch(() => setNotice("Couldn't sync history. Reload to check the latest status."));
+    const capability = window.location.hash.slice(1);
+    withSessionLock(async () => {
+      if (disposed) return;
+      const token = await bootstrap(capability);
+      if (disposed) return;
+      setCsrf(token);
+      events = new EventSource("/api/events", { withCredentials: true });
+      let initializing = true;
+      events.addEventListener("ready", () => {
+        setConnected(true);
+        if (!initializing) {
+          void withSessionLock(refresh, "shared").catch(() => setNotice("Couldn't sync history. Reload to check the latest status."));
+        }
+      });
+      events.onerror = () => setConnected(false);
+      events.addEventListener("projection", (event) => {
+        const projection = JSON.parse((event as MessageEvent).data) as RunProjection;
+        // Keep history targets steady while background runs stream updates.
+        setRuns((current) => mergeRun(current, projection));
+      });
+      events.addEventListener("activity", (event) => {
+        const entry = JSON.parse((event as MessageEvent).data) as AgentActivityEntry;
+        setActivity((current) => {
+          if (current.some((existing) => existing.seq === entry.seq)) return current;
+          return [...current.slice(-799), entry];
         });
-        events.onerror = () => setConnected(false);
-        events.addEventListener("projection", (event) => {
-          const projection = JSON.parse((event as MessageEvent).data) as RunProjection;
-          // Keep history targets steady while background runs stream updates.
-          setRuns((current) => mergeRun(current, projection));
-        });
-        events.addEventListener("activity", (event) => {
-          const entry = JSON.parse((event as MessageEvent).data) as AgentActivityEntry;
-          setActivity((current) => {
-            if (current.some((existing) => existing.seq === entry.seq)) return current;
-            return [...current.slice(-799), entry];
-          });
-        });
-        events.addEventListener("identity", (event) => {
-          const item = JSON.parse((event as MessageEvent).data) as AgentModelIdentity;
-          setIdentity((current) => ({
-            ...current,
-            [`${item.runId}:${item.role}`]: item,
-          }));
-        });
-      })
-      .catch((caught) => setFatalError(caught instanceof Error ? caught.message : String(caught)));
+      });
+      events.addEventListener("identity", (event) => {
+        const item = JSON.parse((event as MessageEvent).data) as AgentModelIdentity;
+        setIdentity((current) => ({
+          ...current,
+          [`${item.runId}:${item.role}`]: item,
+        }));
+      });
+      // Wait for the subscription before taking the first snapshot. Merely
+      // constructing EventSource doesn't mean its cookie has reached the server.
+      await waitForStream(events);
+      if (disposed) return;
+      initializing = false;
+      await refresh();
+    }).catch((caught) => {
+      events?.close();
+      if (!disposed) setFatalError(caught instanceof Error ? caught.message : String(caught));
+    });
     return () => { disposed = true; events?.close(); };
   }, []);
 
@@ -1752,7 +1779,7 @@ export function App() {
 
   async function createRun(event: Event): Promise<void> {
     event.preventDefault();
-    if (submittingRef.current) return;
+    if (!csrf || submittingRef.current || workspacePickerOpen) return;
     const form = new FormData(event.currentTarget as HTMLFormElement);
     if (!String(form.get("goal") ?? "").trim()) {
       setSubmitError("Describe a question or goal before starting.");
@@ -1777,49 +1804,43 @@ export function App() {
         .map((path) => path.trim())
         .filter(Boolean);
       const maxDurationMinutes = Number(form.get("maxDurationMinutes"));
-      const response = await fetch("/api/runs", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Collab-CSRF": csrf,
-        },
-        body: JSON.stringify({
-          goal: form.get("goal"),
-          workflow: legacyDemo ? "execution" : "planning",
-          ...(!legacyDemo ? {
-            ...(form.get("projectRunId") ? { projectRunId: form.get("projectRunId"), includeAnswer: form.has("includeAnswer") } : {}),
-            ...(form.get("projectName") ? {projectName: form.get("projectName")} : {}),
-            freshProject: form.has("freshProject"), keepStageThreads: form.has("keepStageThreads"),
-            planningModels: {
+      const response = await post("/api/runs", {
+        goal: form.get("goal"),
+        workflow: legacyDemo ? "execution" : "planning",
+        ...(!legacyDemo ? {
+          ...(form.get("projectRunId") ? { projectRunId: form.get("projectRunId"), includeAnswer: form.has("includeAnswer") } : {}),
+          ...(form.get("projectName") ? { projectName: form.get("projectName") } : {}),
+          freshProject: form.has("freshProject"),
+          keepStageThreads: form.has("keepStageThreads"),
+          planningModels: {
             codex: { model: form.get("codexModel"), effort: form.get("codexEffort") },
             claude: { model: form.get("claudeModel"), effort: form.get("claudeEffort") },
-          } } : {}),
-          completionEvidence: String(form.get("completionEvidence") ?? "")
-            .split("\n")
-            .map((s) => s.trim())
-            .filter(Boolean),
-          workspace: form.get("workspace"),
-          ...(Object.keys(budgets).length ? { budgets } : {}),
-          attachmentPaths,
-          readableRoots,
-          permissionPreset: legacyDemo ? form.get("permissionPreset") : "read_only",
-          stopConditions: {
-            maxDurationMinutes:
-              Number.isFinite(maxDurationMinutes) && maxDurationMinutes > 0 ? maxDurationMinutes : null,
           },
-          resourceMode: legacyDemo ? form.get("resourceMode") : "serialized",
-          ...(form.get("advisorEnabled") === "true"
-            ? {
-                advisor: {
-                  enabled: true,
-                  provider: form.get("advisorProvider"),
-                  effort: form.get("advisorEffort"),
-                },
-              }
-            : {}),
-          mode: new URLSearchParams(window.location.search).get("adapter") === "fake" ? "fake" : "real",
-        }),
+        } : {}),
+        completionEvidence: String(form.get("completionEvidence") ?? "")
+          .split("\n")
+          .map((s) => s.trim())
+          .filter(Boolean),
+        workspace: form.get("workspace"),
+        ...(Object.keys(budgets).length ? { budgets } : {}),
+        attachmentPaths,
+        readableRoots,
+        permissionPreset: legacyDemo ? form.get("permissionPreset") : "read_only",
+        stopConditions: {
+          maxDurationMinutes:
+            Number.isFinite(maxDurationMinutes) && maxDurationMinutes > 0 ? maxDurationMinutes : null,
+        },
+        resourceMode: legacyDemo ? form.get("resourceMode") : "serialized",
+        ...(form.get("advisorEnabled") === "true"
+          ? {
+              advisor: {
+                enabled: true,
+                provider: form.get("advisorProvider"),
+                effort: form.get("advisorEffort"),
+              },
+            }
+          : {}),
+        mode: legacyDemo ? "fake" : "real",
       });
       const body = await response.json();
       if (!response.ok) {
@@ -1846,19 +1867,14 @@ export function App() {
   }
 
   async function chooseWorkspace(): Promise<void> {
+    // The native chooser can outlive its draft or a more recent project choice.
+    const version = ++pickerVersion.current;
     setWorkspacePickerError("");
     setWorkspacePickerOpen(true);
     try {
-      const response = await fetch("/api/workspace/pick", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Collab-CSRF": csrf,
-        },
-        body: "{}",
-      });
+      const response = await post("/api/workspace/pick");
       const body = await response.json();
+      if (version !== pickerVersion.current) return;
       if (!response.ok) {
         const messages: Record<string, string> = {
           DIRECTORY_PICKER_BUSY: "A folder chooser is already open.",
@@ -1877,98 +1893,52 @@ export function App() {
         applyWorkspace(body.path);
       }
     } catch {
+      if (version !== pickerVersion.current) return;
       setWorkspacePickerError(
         "The local service could not open the folder chooser. Enter the absolute path instead.",
       );
     } finally {
-      setWorkspacePickerOpen(false);
+      if (version === pickerVersion.current) setWorkspacePickerOpen(false);
     }
   }
 
+  const legacyRequest = useRef(0);
   async function selectLegacyTask(id: string): Promise<void> {
-    const response = await fetch(`/api/legacy-tasks/${encodeURIComponent(id)}`, {
-      credentials: "same-origin",
-    });
-    const body = await response.json();
-    if (!response.ok) {
-      setNotice(describeError(body.error, "Unable to load the legacy task."));
-      return;
+    const version = ++legacyRequest.current;
+    try {
+      const response = await readWithSession(`/api/legacy-tasks/${encodeURIComponent(id)}`);
+      const body = await response.json();
+      if (version !== legacyRequest.current) return;
+      if (response.ok) setLegacyTask(body);
+      else setNotice(describeError(body.error, "Unable to load the legacy task."));
+    } catch {
+      if (version === legacyRequest.current) setNotice("Unable to load the legacy task. Check the connection and try again.");
     }
-    setLegacyTask(body);
   }
 
   async function retryPreflight(provider: ProviderRole): Promise<void> {
-    if (!selected) return;
-    const response = await fetch(`/api/runs/${selected.runId}/retry-preflight`, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Collab-CSRF": csrf,
-      },
-      body: JSON.stringify({ provider }),
-    });
-    if (!response.ok) setNotice("Preflight retry failed.");
+    await runAction("retry-preflight", "Preflight retry failed.", { provider });
   }
 
   async function decideAction(card: ActionCard, action: string, details?: string): Promise<void> {
-    if (!selected) return;
-    const response = await fetch(
-      `/api/runs/${encodeURIComponent(selected.runId)}/actions/${encodeURIComponent(card.id)}`,
-      {
-        method: "POST",
-        credentials: "same-origin",
-        headers: {
-          "Content-Type": "application/json",
-          "X-Collab-CSRF": csrf,
-        },
-        body: JSON.stringify({ action, details }),
-      },
+    const run = await runAction<RunProjection>(
+      `actions/${encodeURIComponent(card.id)}`,
+      "The requested action could not be applied.",
+      { action, details },
     );
-    const body = await response.json();
-    if (!response.ok) {
-      setNotice(describeError(body.error, "The requested action could not be applied."));
-      return;
-    }
-    setRuns((current) => mergeRun(current, body));
+    if (run) setRuns((current) => mergeRun(current, run));
   }
 
   async function exportRun(): Promise<void> {
     if (!selected) return;
-    const response = await fetch(`/api/runs/${encodeURIComponent(selected.runId)}/export`, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Collab-CSRF": csrf,
-      },
-      body: "{}",
-    });
-    const body = await response.json();
-    if (!response.ok) {
-      setNotice(describeError(body.error, "Unable to export the collaboration."));
-      return;
-    }
-    setExportOutcome({ runId: selected.runId, destination: body.destination });
+    setExportOutcome(null);
+    const result = await runAction<{ destination: string }>("export", "Unable to export the collaboration.");
+    if (result) setExportOutcome({ runId: selected.runId, destination: result.destination });
   }
 
   async function cancelRun(): Promise<void> {
-    if (!selected) return;
-    const response = await fetch(`/api/runs/${encodeURIComponent(selected.runId)}/cancel`, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Collab-CSRF": csrf,
-      },
-      body: "{}",
-    });
-    const body = await response.json();
-    if (!response.ok) {
-      setNotice(describeError(body.error, "Unable to cancel the collaboration."));
-      return;
-    }
-    setRuns((current) => mergeRun(current, body));
+    const run = await runAction<RunProjection>("cancel", "Unable to cancel the collaboration.");
+    if (run) setRuns((current) => mergeRun(current, run));
   }
 
   if (fatalError) {
@@ -2097,7 +2067,7 @@ export function App() {
               ) : null}
               {selected.planning ? (
                 <div class="study">
-                  <ActivityRail run={selected} connected={connected} csrf={csrf} />
+                  <ActivityRail run={selected} connected={connected} post={post} />
                   <div class="reading-pane">
                     <PlanningView connected={connected} key={selected.runId} run={selected} onExport={exportRun} />
                   </div>
@@ -2126,7 +2096,7 @@ export function App() {
         </div>
       </main>
       {selected ? (
-        <ComposerDialog open={dialogComposer} onClose={() => setCreatorOpen(false)} onClosed={focusSelectedRun}>
+        <ComposerDialog open={dialogComposer} onClose={() => { dismissPicker(); setCreatorOpen(false); }} onClosed={focusSelectedRun}>
           <Composer key={composerVersion} {...composerProps} />
         </ComposerDialog>
       ) : null}

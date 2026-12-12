@@ -1,4 +1,7 @@
 export const PROVIDER_ROLES = ["codex", "claude"] as const;
+// The author proposes, cross-reviews, writes the document and reviews it.
+export const MIN_PLANNING_CALLS_PER_PROVIDER = 4;
+export const DEFAULT_PLANNING_CALL_LIMIT = 16;
 export type ProviderRole = (typeof PROVIDER_ROLES)[number];
 export type Actor = ProviderRole | "user" | "coordinator" | "system";
 
@@ -561,4 +564,41 @@ export interface PlanningProjection {
   fulfillment: "pending" | "met" | "unmet";
   evidenceStatus: "not_assessed" | "supplied_context" | "unsupported_claims";
   issues: string[];
+}
+
+/** A clarification replaces current reviews while preserving the history of older drafts. */
+export function reviewsForDocument(planning: PlanningProjection, doc: DocumentRevision) {
+  const reviews = planning.reviews.filter(review => review.revision === doc.revision);
+  const version = doc.number === planning.documents.at(-1)?.number
+    ? planning.answers.length
+    : reviews.at(-1)?.contextVersion ?? 0;
+  return reviews.filter(review => (review.contextVersion ?? 0) === version);
+}
+
+/** One decision per required condition, shared by readiness, display and export. */
+export function assessConditions(
+  required: string[],
+  doc: DocumentRevision | undefined,
+  reviews: PlanningReview[],
+  finished = false,
+) {
+  const reviewers = PROVIDER_ROLES.map(role => reviews.find(review => review.reviewer === role));
+  const pending = !finished && reviewers.some(review => !review);
+  return required.map(condition => {
+    const author = doc?.conditions.find(entry => entry.condition === condition);
+    const assessments = [
+      { source: "Document", entry: author },
+      ...reviewers.map((review, i) => ({
+        source: PROVIDER_ROLES[i] === "codex" ? "Codex" : "Claude",
+        entry: review?.conditions.find(entry => entry.condition === condition),
+      })),
+    ];
+    const unmet = assessments.find(a => a.entry?.status === "unmet");
+    const issue = unmet ?? assessments.find(a => a.entry?.status !== "met");
+    const status = unmet ? "unmet" : !issue ? "met" : pending ? "pending" : "unconfirmed";
+    const reason = status === "pending" ? "Waiting for both reviews to finish."
+      : issue ? `${issue.source} — ${issue.entry?.reason || "No assessment returned."}`
+      : author?.reason ?? "";
+    return { condition, status, reason };
+  });
 }

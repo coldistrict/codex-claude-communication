@@ -3,6 +3,7 @@ import { readFileSync, realpathSync, statSync, mkdirSync } from "node:fs";
 import { dirname, join, extname, isAbsolute, relative, resolve } from "node:path";
 import {
   DEFAULT_ADVISOR_CONFIG,
+  MIN_PLANNING_CALLS_PER_PROVIDER,
   type AdvisorConfig,
   type AppendCommand,
   type GoalPacket,
@@ -35,8 +36,9 @@ import {
 import { persistStableOverheadBreach } from "./overhead-notice.ts";
 import type { RealCollaborationRunner } from "./real-runner.ts";
 
-import { PlanningRunner, type PlanningOptions } from './planning-runner.ts';
+import { PLANNING_EXTENSION_CALLS, PlanningRunner, type PlanningOptions } from './planning-runner.ts';
 
+import { assertPlanningContextPath } from "./planning-context.ts";
 import { planningProject, verifyProjectFolder, type ProjectRequest } from "./planning-project.ts";
 
 export interface CreateRunInput extends ProjectRequest {
@@ -138,10 +140,20 @@ export class Coordinator {
       }
     }
     for (const value of [input.budgets?.perProvider, input.budgets?.perMaterialChallenge]) if (value !== undefined && (!Number.isSafeInteger(value) || value < 1 || value > 200)) throw new Error('INVALID_WORK_BUDGET');
+    if (workflow === "planning" && input.budgets?.perProvider !== undefined &&
+        input.budgets.perProvider < MIN_PLANNING_CALLS_PER_PROVIDER) throw new Error("PLANNING_BUDGET_TOO_SMALL");
     const runId = `run_${randomUUID()}`;
     if (workflow === 'planning' && input.advisor?.enabled) throw new Error('ADVISER_OUTSIDE_PLANNING_PATH');
     if (input.workspace !== undefined && typeof input.workspace !== "string") throw new Error("WORKSPACE_MUST_BE_ABSOLUTE");
     if (workflow !== "planning" && !input.workspace?.trim().startsWith("/")) throw new Error("WORKSPACE_MUST_BE_ABSOLUTE");
+    const attachmentPaths = input.attachmentPaths ?? [];
+    if (!Array.isArray(attachmentPaths) || attachmentPaths.length > 20) {
+      throw new Error("INVALID_ATTACHMENTS");
+    }
+    // A new managed project has no source folder. Reject before creating its directory.
+    if (workflow === "planning" && attachmentPaths.length && !input.workspace?.trim() && !input.projectRunId) {
+      throw new Error("ATTACHMENT_PROJECT_REQUIRED");
+    }
     const project = workflow === "planning" ? planningProject(this.store, runId, input) : null;
     const workspace = project?.workspace ?? realpathSync(resolve(input.workspace!.trim()));
     if (project && !input.workspace?.trim()) verifyProjectFolder(workspace);
@@ -166,10 +178,6 @@ export class Coordinator {
         maxDurationMinutes > 1_440)
     ) {
       throw new Error("INVALID_MAX_DURATION_MINUTES");
-    }
-    const attachmentPaths = input.attachmentPaths ?? [];
-    if (!Array.isArray(attachmentPaths) || attachmentPaths.length > 20) {
-      throw new Error("INVALID_ATTACHMENTS");
     }
     const readableRootInputs = input.readableRoots ?? [];
     if (!Array.isArray(readableRootInputs) || readableRootInputs.length > 16) {
@@ -227,11 +235,13 @@ export class Coordinator {
         throw new Error("ATTACHMENT_OUTSIDE_WORKSPACE");
       }
       if (project && path !== absolute) throw new Error("CONTEXT_SYMLINK_OR_NOT_FILE");
+      const local = relative(workspace, path);
+      if (project) assertPlanningContextPath(local);
       const stat = statSync(path);
       if (!stat.isFile()) throw new Error("ATTACHMENT_NOT_FILE");
       if (project && stat.size > 64_000) throw new Error("ATTACHMENT_TOO_LARGE");
       return {
-        path: relative(workspace, path),
+        path: local,
         sha256: createHash("sha256").update(readFileSync(path)).digest("hex"),
         size: stat.size,
         mediaType: this.attachmentMediaType(path),
@@ -353,7 +363,7 @@ export class Coordinator {
       if (label === 'Answer') this.append({ runId, actor: 'user', type: 'clarification_answered', idempotencyKey: `answer:${cardId}`, payload: { cardId, question: card.body, answer: suppliedDetails } });
       else if (label === 'Extend budget') {
         this.append({ runId, actor: 'user', type: 'planning_extension', idempotencyKey: `extend:${cardId}`, payload: { cardId, focus: suppliedDetails } });
-        for (const role of ['codex','claude'] as const) this.append({ runId, actor: 'user', type: 'budget_extended', idempotencyKey: `planning-budget:${cardId}:${role}`, payload: { role, units: 3, cardId } });
+        for (const role of ['codex','claude'] as const) this.append({ runId, actor: 'user', type: 'budget_extended', idempotencyKey: `planning-budget:${cardId}:${role}`, payload: { role, units: PLANNING_EXTENSION_CALLS, cardId } });
       } else if (label === 'Keep partial result') { this.planner().finish(runId); return; }
       else if (label === 'Retry collaboration') this.append({ runId, actor: 'user', type: 'human_override', idempotencyKey: `retry:${cardId}`, payload: { cardId, decision: 'retry_collaboration' } });
       else throw new Error(`ACTION_NOT_SUPPORTED:${label}`);
