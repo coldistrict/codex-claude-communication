@@ -1,3 +1,4 @@
+import { codexBinary as installedCodex } from "@collab/adapters";
 /** Bounded app-path live smoke. Requires a current, explicit authorization file. */
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -11,7 +12,7 @@ if(auth.kind!=='planning-smoke' || Date.now()>Date.parse(auth.expiresAt) || auth
 const evidence=resolve(auth.evidenceDirectory);mkdirSync(evidence,{recursive:true});
 const usedFile=join(evidence,'authorization-used.json');
 writeFileSync(usedFile,JSON.stringify({authorizedAt:auth.authorizedAt,startedAt:new Date().toISOString()},null,2),{flag:'wx',mode:0o600});
-const app=createCollabServer({stateFile:join(evidence,'state.sqlite'),uiDirectory:resolve('packages/ui/dist'),planning:{codexBinary:'/Applications/ChatGPT.app/Contents/Resources/codex',subscriptionOnly:true,maxCalls:auth.maxCalls,maxRevisions:1,outputWords:550}});
+const app=createCollabServer({stateFile:join(evidence,'state.sqlite'),uiDirectory:resolve('packages/ui/dist'),planning:{codexBinary:installedCodex,subscriptionOnly:true,maxCalls:auth.maxCalls,maxRevisions:1,outputWords:550}});
 const address=await app.listen();const browser=await chromium.launch({headless:true});
 let runId:string|undefined;
 try {

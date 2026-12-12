@@ -1,3 +1,5 @@
+import { openDesktopStep } from "./desktop.ts";
+import { CodexAppServerClient, codexBinary as installedCodex } from "@collab/adapters";
 import {
   createReadStream,
   existsSync,
@@ -51,6 +53,7 @@ export interface CollabServerOptions {
   sessionLifetimeMs?: number;
   codexBinary?: string;
   environment?: NodeJS.ProcessEnv;
+  openStep?: typeof openDesktopStep;
   /**
    * Opens the host's native project/workspace folder chooser. Tests can
    * provide a deterministic implementation without opening desktop UI.
@@ -70,6 +73,7 @@ function contentType(path: string): string {
       ".html": "text/html; charset=utf-8",
       ".js": "text/javascript; charset=utf-8",
       ".css": "text/css; charset=utf-8",
+      ".woff2": "font/woff2",
       ".svg": "image/svg+xml",
       ".json": "application/json; charset=utf-8",
     }[extname(path)] ?? "application/octet-stream"
@@ -276,7 +280,7 @@ export function createCollabServer(options: CollabServerOptions) {
   }
 
   const codexBinary =
-    options.codexBinary ?? "/Applications/ChatGPT.app/Contents/Resources/codex";
+    options.codexBinary ?? installedCodex;
   const providerExecutionGate = new ProviderExecutionGate();
   const advisorService = new AdvisorService(store, {
     stateRoot: dirname(options.stateFile),
@@ -355,6 +359,24 @@ export function createCollabServer(options: CollabServerOptions) {
           200,
           store.listRunIds().map((runId) => projectionForView(runId)),
         );
+        return;
+      }
+      if (request.method === "GET" && url.pathname === "/api/projects") {
+        sessionFor(request);
+        if (options.planning?.portFactory) { json(response, 200, []); return; }
+        const client = new CodexAppServerClient({ binary: codexBinary, cwd: dirname(options.stateFile), projectRouting: true, advisorToolIsolation: true });
+        try {
+          const projects = await client.listProjects();
+          json(response, 200, projects.flatMap(p => p.roots.map(root => ({ path: root.path, name: p.name }))));
+        } finally { await client.close(); }
+        return;
+      }
+      const desktopMatch = url.pathname.match(/^\/api\/runs\/(run_[a-f0-9-]+)\/desktop$/);
+      if (request.method === "POST" && desktopMatch) {
+        sessionFor(request, true);
+        const { key } = await readBody(request);
+        await (options.openStep ?? openDesktopStep)(store.projection(desktopMatch[1]!), key, codexBinary);
+        json(response, 200, { opened: true });
         return;
       }
       if (request.method === "GET" && url.pathname === "/api/system") {

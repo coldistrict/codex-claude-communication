@@ -24,7 +24,17 @@ function hash(value: string): string {
 }
 
 export class CapabilitySessions {
-  readonly capability = randomBytes(32).toString("base64url");
+  private secret = randomBytes(32).toString("base64url");
+  get capability() { return this.secret; }
+
+  // Only the local launcher can request another one-time link.
+  launchCapability() {
+    if (this.consumed) {
+      this.secret = randomBytes(32).toString("base64url");
+      this.consumed = false;
+    }
+    return this.secret;
+  }
   private consumed = false;
   private readonly sessions = new Map<string, Session>();
   private readonly lifetimeMs: number;

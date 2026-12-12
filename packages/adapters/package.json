@@ -15,7 +15,7 @@
     "test": "vitest run --reporter=default"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.220",
+    "@anthropic-ai/claude-agent-sdk": "0.3.341",
     "@collab/contracts": "0.1.0",
     "@collab/kernel": "0.1.0",
     "@collab/security": "0.1.0"

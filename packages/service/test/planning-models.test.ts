@@ -70,3 +70,9 @@ describe('per-run planning models', () => {
     await unavailable.close();
   });
 });
+
+it('does not opt a default Claude selection into Fable', () => {
+  const rows = [{ value: 'default', resolvedModel: 'claude-fable-5-2', supportedEffortLevels: ['medium'] }];
+  expect(() => resolvePlanningProfile('claude', {model:'opus',effort:'medium'}, [{...rows[0],value:'opus'}])).toThrow('explicit selection');
+  expect(() => resolvePlanningProfile('claude', {model:'default',effort:'medium'}, rows)).toThrow('explicit selection');
+});

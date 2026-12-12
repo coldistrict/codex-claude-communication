@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { execFile } from "node:child_process";
+import { claimLauncher } from "./launcher.ts";
 import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -36,14 +38,32 @@ if (legacyRootIndex >= 0 && !process.argv[legacyRootIndex + 1]) {
 const legacyTasksRoot =
   legacyRootIndex >= 0 ? resolve(process.argv[legacyRootIndex + 1]!) : null;
 mkdirSync(stateRoot, { recursive: true, mode: 0o700 });
+const autoOpen = process.argv.includes("--open");
+let openTab: (() => void) | undefined;
+const launcher = autoOpen ? await claimLauncher(resolve(stateRoot), () => openTab?.()) : null;
+if (autoOpen && !launcher) {
+  process.stdout.write("Reopening Duet in your browser.\n");
+  process.exit(0);
+}
 const app = createCollabServer({
   stateFile: join(stateRoot, "collab.sqlite"),
   uiDirectory: join(productRoot, "packages", "ui", "dist"),
   ...(legacyTasksRoot ? { legacyTasksRoot } : {}),
 });
 const address = await app.listen(Number(process.env.COLLAB_PORT ?? 0));
-process.stdout.write(`Collaboration dashboard: ${address.launchUrl}\n`);
-process.stdout.write("The URL fragment is a single-use local capability. It is removed after bootstrap.\n");
+if (launcher) {
+  openTab = () => {
+    const url = address.url + "/#" + app.sessions.launchCapability();
+    execFile("/usr/bin/open", [url], error => {
+      if (error) process.stderr.write(`Open this one-time link in your browser: ${url}\n`);
+    });
+  };
+  openTab();
+  process.stdout.write(`Duet is running at ${address.url}. Keep this window open. Press Control-C to stop.\n`);
+} else {
+  process.stdout.write(`Duet: ${address.launchUrl}\n`);
+  process.stdout.write("The URL fragment is a single-use local capability. It is removed after bootstrap.\n");
+}
 if (legacyTasksRoot) {
   process.stdout.write(
     `Legacy browser: read-only immediate task folders under ${legacyTasksRoot}\n`,
@@ -51,6 +71,7 @@ if (legacyTasksRoot) {
 }
 
 const shutdown = async () => {
+  launcher?.close();
   await app.close();
   process.exit(0);
 };

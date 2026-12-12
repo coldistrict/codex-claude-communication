@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
-import type { GoalPacket, PlanningEvidence } from '@collab/contracts';
+import type { GoalPacket, PlanningEvidence, DocumentRevision } from '@collab/contracts';
 import { redactSecrets } from '@collab/security';
 
 /** Fixed evidence packet shared by both models. No provider receives filesystem tools. */
-export function collectPlanningContext(goal: GoalPacket): { context: PlanningEvidence[]; notes: string[] } {
+export function collectPlanningContext(goal: GoalPacket, previous?: DocumentRevision): { context: PlanningEvidence[]; notes: string[] } {
   const context: PlanningEvidence[] = [];
   const notes = ['Sources are read-only snapshots. No shell commands or web research run in the planning path. Claims beyond these sources must be marked as assumptions, inferences, or unsupported.'];
   const root = goal.projectContext;
@@ -14,6 +14,12 @@ export function collectPlanningContext(goal: GoalPacket): { context: PlanningEvi
     context.push({ id: `E${context.length + 1}`, source, content: safe, sha256: createHash('sha256').update(safe).digest('hex'), status });
   };
   add('User brief and constraints', [goal.goal, ...goal.constraints].join('\n'), 'supplied');
+  if (goal.continuation) {
+    if (!previous || previous.revision !== goal.continuation.revision) throw new Error('PROJECT_ANSWER_UNAVAILABLE');
+    const content = [previous.title, previous.body, ...previous.assumptions, ...previous.nextSteps, ...previous.unresolved].join('\n');
+    if (Buffer.byteLength(content) > 64_000) throw new Error('PROJECT_ANSWER_TOO_LARGE');
+    add('Earlier answer · revision ' + previous.number + ' (unverified context)', content, 'supplied');
+  }
   if (!root) return { context, notes };
   const names = readdirSync(root).filter(n => !n.startsWith('.') && !['node_modules','vendor','dist','build'].includes(n)).slice(0,100);
   add('Selected project: top-level inventory', names.join('\n'), 'observed');

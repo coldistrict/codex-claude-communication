@@ -46,16 +46,30 @@ it('uses the chosen project for every provider stage and persists documents outs
   expect(store.projection(id).goal?.projectContext).toBe(project);
 });
 
-it('keeps standalone collaborations in their own runtime folders', async () => {
+it('reuses a managed project for exact tasks, supports separation, and limits sharing to explicit continuation', async () => {
   const { root, store, coordinator } = setup();
-  const factory = vi.fn(() => fixturePort());
-  const runner = new PlanningRunner(store, { codexBinary: '/unused', portFactory: factory });
-  for (let n = 0; n < 2; n++) {
-    const id = coordinator.createRun({ goal: 'A standalone question.' }, true);
-    await runner.run(id);
-    expect(factory).toHaveBeenLastCalledWith(id, join(root, 'runs', id, 'runtime'));
-    expect(store.projection(id).goal?.projectContext).toBeNull();
-  }
+  const runner = new PlanningRunner(store, { codexBinary: '/unused', portFactory: () => fixturePort() });
+  const goal = 'A standalone question.';
+  const first = coordinator.createRun({ goal }, true);
+  await runner.run(first);
+  const workspace = store.projection(first).goal!.workspace;
+  expect(workspace.startsWith(join(root, 'projects') + '/')).toBe(true);
+  store.rebuildAllProjections();
+  const repeat = coordinator.createRun({ goal }, true);
+  await runner.run(repeat);
+  expect(store.projection(repeat).goal?.workspace).toBe(workspace);
+  expect(store.projection(repeat).planning?.context).toHaveLength(1);
+  const next = coordinator.createRun({ goal: 'How about tomorrow?', projectRunId: first, includeAnswer: true }, true);
+  await runner.run(next);
+  store.rebuildAllProjections();
+  expect(store.projection(next).goal?.workspace).toBe(workspace);
+  expect(store.projection(next).goal?.projectContext).toBeNull();
+  expect(store.projection(next).planning?.context[1]?.content).toContain('A practical starting plan');
+  expect(store.verifyHashChain(next).ok).toBe(true);
+  const separate = coordinator.createRun({ goal, freshProject: true }, true);
+  expect(store.projection(separate).goal?.workspace).not.toBe(workspace);
+  expect(() => coordinator.createRun({ goal, projectRunId: first, workspace: root }, true)).toThrow('INVALID_PROJECT_SELECTION');
+  expect(() => coordinator.createRun({ goal, projectRunId: separate, includeAnswer: true }, true)).toThrow('PROJECT_ANSWER_UNAVAILABLE');
 });
 
 it('reuses the saved project after restart and stops before provider startup when the folder is gone', async () => {
@@ -104,4 +118,21 @@ it('keeps session labels compact and distinguishes repairs and runs', () => {
   expect(title.length).toBeLessThan(140);
   expect(title).toContain('Review 2 (repair) · 12345678');
   expect(planningSessionTitle('Same task', 'run_abcdef01', 'proposal')).not.toBe(planningSessionTitle('Same task', 'run_abcdef02', 'proposal'));
+});
+
+it('rejects oversized selected files before saving a task or sending context', () => {
+  const { project, coordinator, store } = setup();
+  writeFileSync(join(project, 'long.txt'), 'a'.repeat(64_001));
+  expect(() => coordinator.createRun({ goal: 'Review', workspace: project, attachmentPaths: ['long.txt'] }, true))
+    .toThrow('ATTACHMENT_TOO_LARGE');
+  expect(store.listRunIds()).toEqual([]);
+});
+
+it('only opens a recorded desktop step, never a user-supplied URL or session ID', async () => {
+  const { coordinator, store } = setup();
+  const id = coordinator.createRun({ goal: 'A new task' }, true);
+  const { openDesktopStep } = await import('../src/desktop.ts');
+  for (const value of ['codex://threads/123', '0198a12b-0000-0000-0000-000000000000', undefined]) {
+    await expect(openDesktopStep(store.projection(id), value, '/unused')).rejects.toThrow('NATIVE_RECORD_NOT_FOUND');
+  }
 });

@@ -5,3 +5,4 @@ export * from "./fake.ts";
 export * from "./limits.ts";
 export * from "./model-guard.ts";
 export * from "./policy.ts";
+export { codexBinary } from "./runtime.ts";

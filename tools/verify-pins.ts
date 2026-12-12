@@ -1,8 +1,8 @@
+import { observeRuntime } from "../packages/adapters/src/runtime.ts";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir, stat } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { readFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { bundledClaudeCliPath } from "../packages/adapters/src/index.ts";
@@ -14,18 +14,6 @@ const manifest = JSON.parse(await readFile(join(productRoot, "pin-manifest.json"
 
 function sha256(value: Buffer): string {
   return createHash("sha256").update(value).digest("hex");
-}
-
-function canonical(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonical);
-  if (value && typeof value === "object") {
-    return Object.fromEntries(
-      Object.entries(value as Record<string, unknown>)
-        .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-        .map(([key, entry]) => [key, canonical(entry)]),
-    );
-  }
-  return value;
 }
 
 function fail(predicate: string, detail: unknown): never {
@@ -62,23 +50,9 @@ const codexVersion = codexVersionOutput.trim();
 if (codexVersion !== manifest.codex.version) {
   fail("codex.version", { expected: manifest.codex.version, actual: codexVersion });
 }
-const generatedRoot = await mkdtemp(join(tmpdir(), "collab-codex-schema-"));
-await execFileAsync(
-  manifest.codex.binary,
-  ["app-server", "generate-json-schema", "--out", generatedRoot],
-  { timeout: 30_000 },
-);
-const generatedCombined = join(generatedRoot, basename("codex_app_server_protocol.v2.schemas.json"));
-const generatedRaw = await readFile(generatedCombined);
-const generatedHash = sha256(
-  Buffer.from(JSON.stringify(canonical(JSON.parse(generatedRaw.toString("utf8"))))),
-);
-if (generatedHash !== manifest.codex.combinedSchemaCanonicalSha256) {
-  fail("codex.appServerSchema", {
-    expected: manifest.codex.combinedSchemaCanonicalSha256,
-    actual: generatedHash,
-  });
-}
+const observed = await observeRuntime("codex", manifest.codex.binary);
+if (!observed.schemaMatches) fail("codex.appServerSchema", observed.trace);
+const generatedHash = observed.schemaHash;
 const { stdout: featureOutput } = await execFileAsync(manifest.codex.binary, ["features", "list"], {
   timeout: 10_000,
 });

@@ -1,41 +1,51 @@
-# Codex + Claude planning
+# Duet
 
-A local place to turn a rough idea, question, decision, planning goal, or existing proposal into a reviewed answer or plan. Describe the goal once. A project folder is optional. Implementing the resulting plan is a separate request.
+Duet is a local workspace for getting a question, decision or plan reviewed by Codex and Claude. Both draft independently, compare their answers and review the same combined document. You can inspect the work as it happens and decide what to use. Implementation is a separate task.
 
-## Run
+## Open on this Mac
 
-Requires Node.js 22, the official Codex desktop runtime at the path in `pin-manifest.json`, and the project-local Claude Agent SDK runtime. Installed dependencies are pinned by `package-lock.json`.
+Double-click **Open Duet.command** in this folder. Keep its Terminal window open while you work. Double-clicking again reopens the running workspace in your browser. Press Control-C in the original window to stop it.
+
+For a fresh checkout, install Node.js 22 and the desktop apps first. Run the following from the `product` directory.
 
 ```sh
-cd /Users/coldistric/source/repos/codex-claude-communication/product
 npm ci
 npm run build
 npm run doctor
-npm start
+npm start -- --open
 ```
 
-Open the single-use loopback URL printed by `npm start`. Its fragment is exchanged for an HttpOnly, SameSite=Strict session and removed from browser history. The default state directory is `~/Library/Application Support/Collaboration`. `COLLAB_STATE_DIR` selects an isolated state directory; `COLLAB_PORT` optionally selects a port. Starting the service alone starts no model calls.
+For a manually opened browser, `npm start` prints a private single-use link. Its fragment is exchanged for an HttpOnly, SameSite=Strict session and removed from the URL. The service listens on 127.0.0.1. Starting it and browsing projects consume no model calls. Avoid launching a separate CLI instance against an open database.
 
-Both providers must prove an allowed billing route before model work begins. The current tested runtimes are Codex `0.153.1`, Claude Agent SDK `0.3.220`, and its bundled CLI `2.1.220`. Compatibility is measured from the actual binary, generated Codex schema, SDK version, and bundled Claude binary hash. Desktop auto-updates can require renewed compatibility validation. Do not change a pin merely to suppress a failure.
+The service uses the installed Codex runtime and the project-local Claude Agent SDK. Runtime checks cover Codex CLI 0.177.1, its stable and experimental schemas, Claude Agent SDK 0.3.341 and its bundled CLI 2.1.341. Desktop updates can require renewed validation. See [the pin manifest](pin-manifest.json).
 
-If the official runtime reports a missing Claude login, `npm run login:claude` launches its interactive subscription login. Complete that provider flow and select **Retry preflight**. Unknown plan identifiers, failed metadata reads, changed billing metadata, and usage limits have different diagnostics; they do not automatically mean you are signed out.
+If the bundled runtime reports a missing Claude login, `npm run login:claude` launches the interactive subscription login. Complete that flow and choose **Retry preflight**. Unknown plans, metadata failures and usage limits have separate diagnostics.
 
-## Use
+## From brief to reviewed answer
 
-1. Enter a question or rough goal. Optionally choose a project folder (or reuse a recent project). Codex and Claude Code sessions use that working directory, and the folder supplies read-only context. This does not automatically assign sessions to a project in either desktop sidebar. Leaving it blank creates a standalone collaboration.
-2. Under **Context and limits**, choose each provider’s model and effort, optionally select text files within that folder, add required conditions, or narrow the call/time budget. Provider default remains available. Explicit model selections are checked against the live provider catalog and never silently replaced. Selections are saved with the run; completed calls record the resolved model in **Messages, provider activity, usage, and diagnostics**.
-3. Start collaboration. Answer material clarification cards when they appear.
-4. Read the document, assumptions, next steps, review changes, and remaining disagreements. Revisit earlier revisions or saved runs. **Export Markdown** saves `document.md` alongside the event and review history.
+1. Write your brief. Leave **Automatic** selected for a new project or an exact repeat. To follow up with different wording, open the earlier task and choose **Continue in project**. You can uncheck the option to include its last answer.
+2. To work with a local folder, choose a saved project, a project listed by Codex, or **Choose folder**. To keep two similar requests separate, select **Create a separate project** and optionally give it a name.
+3. Check model and effort choices. Claude starts on Opus 5.5 in the composer. Fable requires explicit selection. Model and effort availability is checked against the live catalogs. **Context and limits** controls files, required conditions, budget and whether to keep individual Codex stages in recent history.
+4. Click **Start collaboration**. **Live activity** shows the current provider, next step and calls used. The first pass normally takes seven calls. Select a row in **Call history** to read that response or reopen a saved native session. **Needs attention** collects tasks waiting for a decision.
+5. Read the result, evidence, open questions and reviewer feedback. Revisit earlier revisions, copy the answer or use **Export Markdown** for a document and audit history. Searching the sidebar matches project names, folders, briefs and document titles.
 
-The providers first make independent proposals, then cross-review, synthesize, and review the exact revision. A specific material rejection produces a changed document and fresh reviews. One revision cycle is automatic. An answer that does not fit the required structure is re-requested once with the exact reason; that repair call counts toward the budget and is listed in the diagnostics. If it still fails, the run pauses with a plain-language card and **Retry collaboration** resumes at the failed stage. If a specific issue remains, you may authorize one final revision with **Extend budget** and describe that issue. The workflow then stops and preserves any disagreement. It never treats an empty document or unconfirmed required condition as ready.
+A request for material changes triggers a revised document and fresh reviews. One revision cycle is automatic. A structurally invalid response gets one correction attempt, charged to the same budget. **Retry collaboration** resumes a paused task at the failed stage. If an issue remains you can use **Extend budget** to authorize a final revision and describe the specific issue. The app preserves unresolved disagreements.
 
-Provider agreement, task fulfillment, and evidence status are separate. Reviewer judgments are not independent proof that claims are true. Failed incidental checks can be valid audit findings; conceptual plans need not execute commands.
+Provider agreement, required conditions and evidence are assessed separately. Two reviewers can agree on a claim that is wrong. Verify consequential claims against the source material.
 
-## Context and output boundaries
+## Project history
 
-Planning providers have no filesystem, shell, browser, MCP, or other tools. The service creates a bounded, redacted evidence packet from the brief, selected project's top-level inventory and README, and explicitly selected text files. Both providers receive that same saved packet. Sources are never written by the planning path. Text files are limited to 64 KB each and 160 KB total; omitted binaries or oversized files are identified. Symlinks, changed attachment bytes, and credential file selections fail closed. Add relevant evidence to the brief or selected files; automatic web research is not implemented in this version.
+Each new automatic project has its own folder under `<state>/projects`. Automatic reuse matches the complete trimmed brief in the most recently created matching folderless task. A shared title or similar wording is insufficient. Matching alone shares no previous answers or source files. Continuing an answer records the exact revision included as unverified context.
 
-Documents are stored in SQLite's existing hash-chained events and under `<state directory>/documents/<run ID>/`; exports go under `<state directory>/exports/<run ID>/`. Provider sessions use the selected project folder, or `<state directory>/runs/<run ID>/runtime/` when no project is selected. Provider transcripts remain in each provider's normal storage. Sessions receive task-specific titles with the stage and a short run ID; independent proposals and reviews remain separate sessions. Codex desktop project assignment is separate from the working directory. Claude SDK sessions are excluded from the normal session picker; they can be resumed by session ID. Automatic desktop project placement remains incomplete; see `docs/project-routing-2026-09-05.md` for the live acceptance-test failure. Project instructions are not loaded into planning calls. The service, rather than either model, writes document files. The optional adviser remains outside the default planning path. Historical execution runs, exports, and optional read-only legacy task browsing remain available. Existing native sessions are not moved or renamed by this change; a retried planning run uses its saved project for new calls.
+Duet groups tasks by canonical folder. Codex project lookup checks every results page for that exact folder and creates a project when none exists. It rejects ambiguous matches and checks the returned project ID before starting a turn. Both providers use task-specific titles and the same working directory. Independent drafts and reviews keep separate provider sessions so they do not inherit each other’s context.
+
+New Codex stage threads are archived by default after each call. **Open in Codex** checks the stored project and folder, restores that thread if archived and opens it. **Open in Claude Desktop** uses the recorded Claude Code session and its saved working directory. Native apps control what appears in their sidebars. Duet lists saved stages even if the desktop app omits them. Older native threads are left untouched. See [the desktop checks](docs/duet-workspace.md).
+
+## Context and storage
+
+Planning providers receive the same bounded, redacted evidence packet. They have no shell, browser, MCP or filesystem tools. Choosing a project folder includes a top-level inventory and README, plus any text files you select. Explicit selections must be at most 64 KB each. Files beyond 160 KB total, oversized automatic sources and binary files are omitted with notes. Symlinks, changed selected content and credential file selections are rejected. A previous answer can add up to 64 KB. The planning service writes documents outside the selected source folder.
+
+The default state directory is `~/Library/Application Support/Collaboration`. Set `COLLAB_STATE_DIR` to use isolated state and `COLLAB_PORT` to request a port. SQLite retains hash-chained events and derived views. Documents are under `documents/<run ID>/` and exports under `exports/<run ID>/`. The providers keep their own session records. Historical execution runs and optional read-only legacy task browsing remain available.
 
 Billing follows the recorded project policy: subscription allowance first, then only proven existing provider-managed prepaid credits. Claude's monthly spending cap is not evidence of prepaid funds; when the bundled metadata cannot prove that route, the app stops at the subscription limit. The app never selects API credentials, switches billing routes to bypass a failure, purchases credits, enables top-ups, or consumes reset credits. Official subscription authentication stays with the providers.
 
@@ -53,6 +63,7 @@ npm test
 npm run verify:zero-call
 npm run doctor
 npm run verify:planning-ui
+npm run verify:projects
 npm run verify:ui-regressions
 npm run evaluate:planning
 ```
@@ -63,4 +74,4 @@ For an interactive UI preview after building, run `node --import tsx tools/ui-pr
 
 `evaluate:planning` prepares four cases and a protocol comparing a single answer, self-review, and the two-provider workflow. It starts no models. Live comparisons require a separate explicit, expiring authorization and call budget; the implementation smoke budget does not authorize a full benchmark. It records consumption, latency, corrections, unsupported claims, and anonymous outputs with blank human-rating fields. Keep `condition-key.json` hidden during human review. No improvement or user preference is inferred from agreement, test passes, or overhead ratios.
 
-See [the implementation report](docs/planning-implementation-2026-09-04.md) for verified results and limitations, and [the live testing notes](docs/live-testing-2026-09-05.md) for the most recent real-provider runs and the structured-output repair they led to. The [earlier assessment](docs/product-assessment-2026-09-04.md) and historical evidence remain unchanged.
+See [the implementation report](docs/planning-implementation-2026-09-04.md) for verified results and limitations, and [the live testing notes](docs/live-testing-2026-09-05.md) for early real-provider runs and the structured-output repair they led to. The [earlier assessment](docs/product-assessment-2026-09-04.md) and historical evidence remain unchanged.

@@ -1,6 +1,9 @@
 import { render } from "preact";
 import { App } from "./app.tsx";
+import "@fontsource-variable/inter/wght.css";
+import "@fontsource-variable/manrope/wght.css";
 import "./styles.css";
+import "./workspace.css";
 
 // Apply a stored explicit theme before the first paint. CSP forbids inline
 // scripts, so this module (loaded before any markup exists) is the earliest

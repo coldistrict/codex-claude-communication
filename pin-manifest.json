@@ -3,21 +3,22 @@
   "nodeMajor": 22,
   "collabdSchemaVersion": 2,
   "codex": {
-    "binary": "/Applications/ChatGPT.app/Contents/Resources/codex",
-    "version": "codex-cli 0.153.1",
-    "schemaSnapshot": "artifacts/planning-2026-09-04/codex-schema",
-    "combinedSchemaSha256": "d3eace08be5dca386bfd1f1e8df650058b4113f1e10870a284d775d75517576a",
-    "combinedSchemaCanonicalSha256": "34e30a06f1be8f98dccfb6d47e08ef2237fb07a616f2140ccd86071227d6c403",
+    "binary": "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+    "version": "codex-cli 0.177.1",
+    "schemaSnapshot": "packages/adapters/test/fixtures/codex-planning-contract.json",
+    "combinedSchemaSha256": "07815987d36dbce253fcbc4d09a1cc1e375c724be0ebd4a7eb42df714cd2d890",
+    "combinedSchemaCanonicalSha256": "a3e50dddaa0d04e8e261e31fe2fbb1f3679e7968dd7e45202b6a1aa08acc1518",
     "transport": "stdio://",
     "serviceTier": "standard",
-    "compatibilityNote": "Observed installed desktop runtime, generated schema and required-field contract probes on 2026-09-04. Auto-updates fail closed until revalidated; not an immutable dependency."
+    "compatibilityNote": "Measured desktop runtime and generated stable and experimental project schemas. Revalidate when the desktop runtime updates.",
+    "experimentalSchemaCanonicalSha256": "ee5246a737f5ca1bdb51a781922503be743d5cdc7e4c40f8e3fdbc4fbe09a950"
   },
   "claude": {
     "sdkPackage": "@anthropic-ai/claude-agent-sdk",
-    "sdkVersion": "0.3.220",
+    "sdkVersion": "0.3.341",
     "usesBundledCli": true,
-    "bundledCliVersion": "2.1.220",
-    "bundledCliSha256": "8addc857f3fe64d5a0368af9ee50321b50afb4a6918ba3ef018ab84f5dbbe081",
+    "bundledCliVersion": "2.1.341",
+    "bundledCliSha256": "d8764aa714ef64a5b11dfc56015586a1c93f9d013444c721a86d9bc8b1fbebcd",
     "requiredCapabilities": [],
     "watchItems": [
       "--bare must never be passed",

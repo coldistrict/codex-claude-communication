@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createRequire } from 'node:module';
+import pins from '../../../pin-manifest.json' with { type: 'json' };
+export const codexBinary = pins.codex.binary;
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -22,9 +23,15 @@ export function checkCodexContract(schema: any): string[] {
   };
   return Object.entries(checks).filter(([, ok]) => !ok).map(([k]) => k);
 }
+export function checkProjectContract(schema: any): boolean {
+  const d = schema?.definitions;
+  return Boolean(d?.ProjectListParams?.properties?.cursor && d.ProjectRoot?.properties?.path &&
+    ['roots', 'name', 'idempotencyKey'].every(k => d.ProjectCreateParams?.properties?.[k]) &&
+    d.ThreadStartParams?.properties?.projectId && d.Thread?.properties?.projectId);
+}
 export async function observeRuntime(provider: 'codex' | 'claude', binary: string): Promise<RuntimeObservation> {
   try {
-    const pins = JSON.parse(await readFile(join(root, 'pin-manifest.json'), 'utf8'));
+
     const info = await stat(binary);
     const key = `${provider}:${binary}:${info.size}:${info.mtimeMs}:${JSON.stringify(pins[provider])}`;
     if (cache.has(key)) return cache.get(key)!;
@@ -38,6 +45,12 @@ export async function observeRuntime(provider: 'codex' | 'claude', binary: strin
         const schema = JSON.parse(await readFile(join(dir,'codex_app_server_protocol.v2.schemas.json'),'utf8'));
         const schemaHash = hash(JSON.stringify(canonical(schema)));
         const missing = checkCodexContract(schema);
+        const experimental = join(dir, 'experimental');
+        await runFile(binary, ['app-server','generate-json-schema','--experimental','--out',experimental], { timeout: 30000 });
+        const projects = JSON.parse(await readFile(join(experimental,'codex_app_server_protocol.v2.schemas.json'),'utf8'));
+        if (!checkProjectContract(projects) || hash(JSON.stringify(canonical(projects))) !== pins.codex.experimentalSchemaCanonicalSha256) {
+          missing.push('experimental project API');
+        }
         result = { version, schemaHash, versionMatches: version === pins.codex.version, schemaMatches: !missing.length && schemaHash === pins.codex.combinedSchemaCanonicalSha256, sdkMatches: true, trace: [`installed ${version}`, `schema SHA-256 ${schemaHash}`, ...missing.map(m => `missing contract: ${m}`)] };
       } finally { await rm(dir, { recursive: true, force: true }); }
     } else {
