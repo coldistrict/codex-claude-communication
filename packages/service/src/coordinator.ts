@@ -37,9 +37,12 @@ import type { RealCollaborationRunner } from "./real-runner.ts";
 
 import { PlanningRunner, type PlanningOptions } from './planning-runner.ts';
 
-export interface CreateRunInput {
+import { planningProject, verifyProjectFolder, type ProjectRequest } from "./planning-project.ts";
+
+export interface CreateRunInput extends ProjectRequest {
   workflow?: 'planning' | 'execution';
   planningModels?: PlanningModels;
+  keepStageThreads?: boolean;
   goal: string;
   workspace?: string;
   constraints?: string[];
@@ -120,7 +123,7 @@ export class Coordinator {
   }
 
   createRun(input: CreateRunInput, deferExecution = false): string {
-    if (!input.goal.trim()) throw new Error("GOAL_REQUIRED");
+    if (typeof input?.goal !== "string" || !input.goal.trim()) throw new Error("GOAL_REQUIRED");
     const workflow = input.workflow ?? (input.mode === 'fake' ? 'execution' : 'planning');
     if (!['planning','execution'].includes(workflow)) throw new Error('INVALID_WORKFLOW');
     if (input.mode && !['fake','preflight_only','real'].includes(input.mode)) throw new Error('INVALID_RUN_MODE');
@@ -137,11 +140,11 @@ export class Coordinator {
     for (const value of [input.budgets?.perProvider, input.budgets?.perMaterialChallenge]) if (value !== undefined && (!Number.isSafeInteger(value) || value < 1 || value > 200)) throw new Error('INVALID_WORK_BUDGET');
     const runId = `run_${randomUUID()}`;
     if (workflow === 'planning' && input.advisor?.enabled) throw new Error('ADVISER_OUTSIDE_PLANNING_PATH');
-    const managed = join(dirname(this.store.file), 'runs', runId, 'runtime');
-    if (!input.workspace?.trim() && workflow === 'planning') mkdirSync(managed, { recursive: true, mode: 0o700 });
-    const requestedWorkspace = input.workspace?.trim() || (workflow === 'planning' ? managed : '');
-    if (!requestedWorkspace.startsWith("/")) throw new Error("WORKSPACE_MUST_BE_ABSOLUTE");
-    const workspace = realpathSync(resolve(requestedWorkspace));
+    if (input.workspace !== undefined && typeof input.workspace !== "string") throw new Error("WORKSPACE_MUST_BE_ABSOLUTE");
+    if (workflow !== "planning" && !input.workspace?.trim().startsWith("/")) throw new Error("WORKSPACE_MUST_BE_ABSOLUTE");
+    const project = workflow === "planning" ? planningProject(this.store, runId, input) : null;
+    const workspace = project?.workspace ?? realpathSync(resolve(input.workspace!.trim()));
+    if (project && !input.workspace?.trim()) verifyProjectFolder(workspace);
     if (!statSync(workspace).isDirectory()) throw new Error("WORKSPACE_NOT_DIRECTORY");
     const permissionPreset = workflow === "planning" ? "read_only" : input.permissionPreset ?? "default";
     if (!["auto", "default", "read_only"].includes(permissionPreset)) {
@@ -210,6 +213,7 @@ export class Coordinator {
     } else if (input.advisor !== undefined && input.advisor.enabled !== undefined && input.advisor.enabled !== false) {
       throw new Error("INVALID_ADVISOR_CONFIG");
     }
+    if (project && !project.projectContext && attachmentPaths.length) throw new Error("ATTACHMENT_PROJECT_REQUIRED");
     const attachments = attachmentPaths.map((candidate) => {
       if (typeof candidate !== "string" || !candidate.trim()) {
         throw new Error("INVALID_ATTACHMENT_PATH");
@@ -222,8 +226,10 @@ export class Coordinator {
       if (!isContainedPath(workspace, path)) {
         throw new Error("ATTACHMENT_OUTSIDE_WORKSPACE");
       }
+      if (project && path !== absolute) throw new Error("CONTEXT_SYMLINK_OR_NOT_FILE");
       const stat = statSync(path);
       if (!stat.isFile()) throw new Error("ATTACHMENT_NOT_FILE");
+      if (project && stat.size > 64_000) throw new Error("ATTACHMENT_TOO_LARGE");
       return {
         path: relative(workspace, path),
         sha256: createHash("sha256").update(readFileSync(path)).digest("hex"),
@@ -233,8 +239,9 @@ export class Coordinator {
     });
     const base = {
       workflow,
-      projectContext: workflow === "planning" ? (input.workspace?.trim() ? workspace : null) : null,
+      ...(project ?? { projectContext: null }),
       ...(planningModels ? { planningModels } : {}),
+      ...(project && input.keepStageThreads === true ? {keepStageThreads: true} : {}),
       goal: redactSecrets(input.goal.trim()),
       workspace,
       constraints: (input.constraints ?? []).map((constraint) =>

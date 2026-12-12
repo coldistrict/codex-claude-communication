@@ -166,6 +166,9 @@ export interface GoalPacket {
   /** Absent on historical implementation runs. */
   workflow?: "planning" | "execution";
   projectContext?: string | null;
+  projectName?: string;
+  keepStageThreads?: boolean;
+  continuation?: { runId: string; revision: string };
   /** Immutable selections for this planning run, including after restart. */
   planningModels?: PlanningModels;
   id: string;
@@ -548,7 +551,7 @@ export interface DocumentRevision extends PlanningDocument {
 export interface PlanningProjection {
   context: PlanningEvidence[];
   contextNotes: string[];
-  steps: Array<{ key: string; role: ProviderRole; phase: string; output: unknown; durationMs: number; usage: { input: number; cachedInput: number; output: number; reasoning: number }; usageComplete: boolean }>;
+  steps: Array<{ session?: { id: string; projectId?: string; title: string; archived?: boolean }; key: string; role: ProviderRole; phase: string; output: unknown; durationMs: number; usage: { input: number; cachedInput: number; output: number; reasoning: number }; usageComplete: boolean }>;
   documents: DocumentRevision[];
   reviews: PlanningReview[];
   answers: Array<{ cardId: string; question: string; answer: string }>;

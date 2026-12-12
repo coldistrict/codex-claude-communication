@@ -1,3 +1,4 @@
+import { CodeXml, Asterisk } from "lucide-preact";
 import type { ComponentChildren } from "preact";
 import type { ProviderRole, RunProjection } from "@collab/contracts";
 
@@ -121,7 +122,7 @@ export const Icon = {
 export function ProviderMark({ role, size = "md" }: { role: ProviderRole; size?: "sm" | "md" | "lg" }) {
   return (
     <span class={`provider-mark provider-mark-${role} provider-mark-${size}`} aria-hidden="true">
-      {role === "codex" ? "C" : "A"}
+      {role === "codex" ? <CodeXml size={17} strokeWidth={2.4}/> : <Asterisk size={21} strokeWidth={2.6}/>}
     </span>
   );
 }

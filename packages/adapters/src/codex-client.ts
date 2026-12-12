@@ -1,3 +1,4 @@
+import { listCodexProjects, resolveCodexProject, type CodexProject } from "./projects.ts";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createInterface } from "node:readline";
 import type { BillingStatus } from "@collab/contracts";
@@ -34,6 +35,7 @@ export interface CodexClientOptions {
    * and thread configuration.
    */
   advisorToolIsolation?: boolean;
+  projectRouting?: boolean;
   disabledFeatures?: readonly string[];
   configOverrides?: readonly string[];
   guard?: ModelStartGuard;
@@ -217,6 +219,7 @@ export class CodexAppServerClient {
       this.process = null;
     });
     await this.request("initialize", {
+      ...(this.options.projectRouting ? { capabilities: { experimentalApi: true } } : {}),
       clientInfo: {
         name: "collaboration_product",
         title: "Local Codex and Claude collaboration",
@@ -357,11 +360,34 @@ export class CodexAppServerClient {
     };
   }
 
-  /**
-   * Metadata-only model catalog read on the existing connection. Never a
-   * turn site: it is used by the adviser profile pin and per-wake catalog
-   * verification only.
-   */
+  async listProjects(): Promise<CodexProject[]> {
+    if (!this.options.projectRouting) throw new Error("CODEX_PROJECT_API_DISABLED");
+    await this.connect();
+    return listCodexProjects({ list: params => this.request("project/list", params) });
+  }
+
+  private destination: CodexProject | undefined;
+  async ensureProject(name: string): Promise<CodexProject> {
+    if (!this.options.projectRouting) throw new Error("CODEX_PROJECT_API_DISABLED");
+    await this.connect();
+    return this.destination ??= await resolveCodexProject({
+      list: params => this.request("project/list", params),
+      create: params => this.request("project/create", params)
+    }, this.options.cwd, name);
+  }
+
+  async restoreProjectThread(threadId: string, projectId?: string) {
+    await this.connect();
+    const { thread } = await this.request("thread/read", { threadId, includeTurns: false });
+    if (!projectId || thread?.projectId !== projectId || thread?.cwd !== this.options.cwd) {
+      throw new Error("CODEX_PROJECT_MISMATCH");
+    }
+    if (thread.archived === true || thread.path?.includes("/archived_sessions/")) {
+      await this.request("thread/unarchive", { threadId });
+    }
+  }
+
+  /** Reads catalog metadata for planning and adviser profile validation. */
   async listModels(): Promise<any[]> {
     await this.connect();
     const models: any[] = [];
@@ -410,6 +436,8 @@ export class CodexAppServerClient {
     prompt: string;
     systemPrompt?: string;
     sessionTitle?: string;
+    projectName?: string;
+    archiveStage?: boolean;
     authorization: ModelAuthorization;
     threadId?: string;
     sandbox?: "read-only" | "workspace-write";
@@ -426,6 +454,8 @@ export class CodexAppServerClient {
     advisorContext?: AdvisorStartContext;
   }): Promise<{
     threadId: string;
+    projectId?: string;
+    archived?: boolean;
     turnId: string;
     text: string;
     turn: any;
@@ -444,7 +474,10 @@ export class CodexAppServerClient {
       throw new Error("CODEX_ADVISOR_PROFILE_INCOMPLETE");
     }
     this.reroutedTurns.clear();
+    const destination = input.executionProfile === "planning" && this.options.projectRouting
+      ? await this.ensureProject(input.projectName || "Collaboration") : null;
     const threadResult = await this.startOrResumeThread({
+      ...(destination ? { projectId: destination.id, allowProviderModelFallback: false, environments: [] } : {}),
       ...(input.threadId ? { threadId: input.threadId } : {}),
       cwd: this.options.cwd,
       approvalPolicy: isolated ? "never" : "on-request",
@@ -473,86 +506,99 @@ export class CodexAppServerClient {
     });
     const threadId = String(threadResult?.thread?.id ?? input.threadId ?? "");
     if (!threadId) throw new Error("CODEX_THREAD_ID_MISSING");
-    if (input.sessionTitle) await this.request("thread/name/set", { threadId, name: input.sessionTitle });
-    if (!advisor) {
-      // The thread response is the authoritative statement of the selected
-      // model and reasoning effort; surface it for live observability.
-      this.options.onIdentity?.({
-        model:
-          String(threadResult?.model ?? threadResult?.thread?.model ?? "") ||
-          null,
-        effort: String(threadResult?.reasoningEffort ?? "") || null,
-      });
-    }
-    if (input.model) {
-      // The thread response reports the actually selected model. Any drift
-      // from the exact pinned id fails closed before the turn starts.
-      const threadModel = String(
-        threadResult?.thread?.model ?? threadResult?.model ?? "",
+    let result: Awaited<ReturnType<CodexAppServerClient["runBurst"]>> | undefined;
+    try {
+      if (destination && threadResult.thread.projectId !== destination.id) throw new Error("CODEX_PROJECT_MISMATCH");
+      if (input.sessionTitle) await this.request("thread/name/set", { threadId, name: input.sessionTitle });
+      if (!advisor) {
+        // The thread response is the authoritative statement of the selected
+        // model and reasoning effort; surface it for live observability.
+        this.options.onIdentity?.({
+          model:
+            String(threadResult?.model ?? threadResult?.thread?.model ?? "") ||
+            null,
+          effort: String(threadResult?.reasoningEffort ?? "") || null,
+        });
+      }
+      if (input.model) {
+        // The thread response reports the actually selected model. Any drift
+        // from the exact pinned id fails closed before the turn starts.
+        const threadModel = String(
+          threadResult?.thread?.model ?? threadResult?.model ?? "",
+        );
+        if (threadModel !== input.model) {
+          throw new Error(
+            `CODEX_MODEL_DRIFT:requested=${input.model}:selected=${threadModel || "unknown"}`,
+          );
+        }
+      }
+      const turnResult = await this.startTurn(
+        input.runId,
+        {
+          threadId,
+          input: [{ type: "text", text: input.prompt }],
+          ...(input.model ? { model: input.model } : {}),
+          ...(input.effort ? { effort: input.effort } : {}),
+          ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}),
+        },
+        input.authorization,
+        input.advisorContext,
       );
-      if (threadModel !== input.model) {
+      const turnId = String(turnResult?.turn?.id ?? "");
+      if (!turnId) throw new Error("CODEX_TURN_ID_MISSING");
+      this.activeTurn = { threadId, turnId };
+      let completed;
+      try {
+        completed = await this.waitForTurn(
+          turnId,
+          input.timeoutMs ?? 10 * 60_000,
+          !isolated,
+        );
+      } finally {
+        this.activeTurn = null;
+        this.activeTurnDone?.();
+        this.activeTurnDone = null;
+      }
+      if (completed?.turn?.status === "failed") {
         throw new Error(
-          `CODEX_MODEL_DRIFT:requested=${input.model}:selected=${threadModel || "unknown"}`,
+          `CODEX_TURN_FAILED:${String(completed.turn.error?.message ?? "unknown failure")}`,
         );
       }
-    }
-    const turnResult = await this.startTurn(
-      input.runId,
-      {
+      if (input.model && this.reroutedTurns.has(turnId)) {
+        // With an exact pinned model, a provider reroute is drift and the burst
+        // fails closed; there is no silent downgrade or fallback.
+        throw new Error(
+          `CODEX_MODEL_REROUTED:${input.model}->${this.reroutedTurns.get(turnId)}`,
+        );
+      }
+      const persistedText = Array.isArray(completed?.turn?.items)
+        ? completed.turn.items
+            .filter((item: any) => item?.type === "agentMessage")
+            .map((item: any) => String(item.text ?? ""))
+            .join("\n")
+        : "";
+      result = {
         threadId,
-        input: [{ type: "text", text: input.prompt }],
-        ...(input.model ? { model: input.model } : {}),
-        ...(input.effort ? { effort: input.effort } : {}),
-        ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}),
-      },
-      input.authorization,
-      input.advisorContext,
-    );
-    const turnId = String(turnResult?.turn?.id ?? "");
-    if (!turnId) throw new Error("CODEX_TURN_ID_MISSING");
-    this.activeTurn = { threadId, turnId };
-    let completed;
-    try {
-      completed = await this.waitForTurn(
+        ...(destination ? { projectId: destination.id } : {}),
         turnId,
-        input.timeoutMs ?? 10 * 60_000,
-        !isolated,
-      );
+        text: this.turnText.get(turnId) || persistedText,
+        turn: completed.turn,
+        usage: {
+          input: Number(this.turnUsage.get(turnId)?.inputTokens ?? 0),
+          cachedInput: Number(this.turnUsage.get(turnId)?.cachedInputTokens ?? 0),
+          output: Number(this.turnUsage.get(turnId)?.outputTokens ?? 0),
+          reasoning: Number(this.turnUsage.get(turnId)?.reasoningOutputTokens ?? 0),
+        },
+      };
     } finally {
-      this.activeTurn = null;
-      this.activeTurnDone?.();
-      this.activeTurnDone = null;
+      // Only threads created for this call. An archive failure must never
+      // trigger a second paid turn or lose the completed answer.
+      if (destination && input.archiveStage && !input.threadId) {
+        const archived = await this.request("thread/archive", { threadId }).then(() => true, () => false);
+        if (result) result.archived = archived;
+      }
     }
-    if (completed?.turn?.status === "failed") {
-      throw new Error(
-        `CODEX_TURN_FAILED:${String(completed.turn.error?.message ?? "unknown failure")}`,
-      );
-    }
-    if (input.model && this.reroutedTurns.has(turnId)) {
-      // With an exact pinned model, a provider reroute is drift and the burst
-      // fails closed; there is no silent downgrade or fallback.
-      throw new Error(
-        `CODEX_MODEL_REROUTED:${input.model}->${this.reroutedTurns.get(turnId)}`,
-      );
-    }
-    const persistedText = Array.isArray(completed?.turn?.items)
-      ? completed.turn.items
-          .filter((item: any) => item?.type === "agentMessage")
-          .map((item: any) => String(item.text ?? ""))
-          .join("\n")
-      : "";
-    return {
-      threadId,
-      turnId,
-      text: this.turnText.get(turnId) || persistedText,
-      turn: completed.turn,
-      usage: {
-        input: Number(this.turnUsage.get(turnId)?.inputTokens ?? 0),
-        cachedInput: Number(this.turnUsage.get(turnId)?.cachedInputTokens ?? 0),
-        output: Number(this.turnUsage.get(turnId)?.outputTokens ?? 0),
-        reasoning: Number(this.turnUsage.get(turnId)?.reasoningOutputTokens ?? 0),
-      },
-    };
+    return result;
   }
 
   interrupt(threadId: string, turnId: string): Promise<any> {

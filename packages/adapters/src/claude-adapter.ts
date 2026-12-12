@@ -250,7 +250,7 @@ export class ClaudeAgentAdapter {
       const [account, usage, models] = await Promise.race([
         Promise.all([
           stream.accountInfo(),
-          stream.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET(),
+          stream.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({ skipBehaviors: true }),
           fetch.models ? stream.supportedModels() : Promise.resolve(undefined),
         ]),
         timeout,
@@ -460,10 +460,12 @@ export class ClaudeAgentAdapter {
             }),
       } as any,
     });
+    let completed = false;
     for await (const message of stream) {
       const candidate = message as any;
       if (candidate.session_id) sink.setSession(String(candidate.session_id));
-      if (candidate.type === "result" && candidate.subtype === "success") {
+      if (candidate.type === "result" && candidate.subtype === "success" && !candidate.is_error) {
+        completed = true;
         sink.setOutcome(String(candidate.result ?? ""), candidate.structured_output, {
           input: Number(candidate.usage?.input_tokens ?? 0) + Number(candidate.usage?.cache_creation_input_tokens ?? 0),
           cachedInput: Number(
@@ -475,7 +477,7 @@ export class ClaudeAgentAdapter {
           reasoning: Number(candidate.usage?.reasoning_output_tokens ?? 0),
         });
       }
-      if (candidate.type === "result" && candidate.is_error) {
+      if (candidate.type === "result" && (candidate.is_error || candidate.subtype !== "success")) {
         throw new Error(`CLAUDE_BURST_FAILED:${(candidate.errors ?? []).join(";")}`);
       }
       messages.push(message);
@@ -504,6 +506,7 @@ export class ClaudeAgentAdapter {
         );
       }
     }
+    if (!completed) throw new Error("CLAUDE_RESULT_MISSING");
     const outcome = sink.getOutcome();
     return { ...outcome, messages };
   }

@@ -1,6 +1,8 @@
 # Project placement for consensus sessions
 
-**Acceptance status: FAILED.** A subsequent live run verified folder/title persistence but disproved automatic desktop project placement. The requested native sidebar integration remains incomplete. See the live acceptance check below.
+> This historical report describes the September build. See [Duet’s project routing and live checks](duet-workspace.md) for the current implementation.
+
+**Acceptance status in September: FAILED.** A subsequent live run verified folder/title persistence but disproved automatic desktop project placement. The requested native sidebar integration remains incomplete. See the live acceptance check below.
 
 The existing project picker supplied evidence, but the planning runner always created Codex and Claude Code sessions in an internal `runs/<id>/runtime` directory. Every stage also inherited a generic native title from the same first prompt.
 

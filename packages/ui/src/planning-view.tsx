@@ -1,3 +1,4 @@
+import { Copy, Check, FileText } from "lucide-preact";
 import type { PlanningReview, ProviderRole, RunProjection } from "@collab/contracts";
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
@@ -216,7 +217,7 @@ export function PhaseTimeline({ run }: { run: RunProjection }) {
             <span class="stage-roles" aria-hidden="true">
               {stage.items.map((entry, i) => (
                 <span key={i} class={`mini mini-${entry.role} mini-${entry.status}`}>
-                  {entry.role === "codex" ? "C" : "A"}
+                  <ProviderMark role={entry.role} size="sm"/>
                 </span>
               ))}
             </span>
@@ -250,7 +251,7 @@ export function PhaseTimeline({ run }: { run: RunProjection }) {
       <summary>
         <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 14 })}</span>
         <span>Workflow history</span>
-        <small>{stages.filter((stage) => stage.status === "done").length} of {stages.length} stages completed · {run.planning!.documents.length} document revisions</small>
+        <small>{stages.filter((stage) => stage.status === "done").length} of {stages.length} stages completed · {run.planning!.documents.length} document {run.planning!.documents.length === 1 ? "revision" : "revisions"}</small>
       </summary>
       {timeline}
     </details>
@@ -330,10 +331,20 @@ function Fact({ label, tone, children }: { label: string; tone: string; children
   );
 }
 
-export function PlanningView({ run, onExport }: { run: RunProjection; onExport: () => void }) {
+export function PlanningView({ run, onExport, connected }: { connected: boolean; run: RunProjection; onExport: () => void }) {
   const p = run.planning!;
+  const [copy, setCopy] = useState("");
   const [revisionNumber, setRevisionNumber] = useState<number | null>(null);
   const current = p.documents.at(-1);
+  const { stages } = planningStages(run);
+  const active = stages.find(stage => stage.status === "active");
+  const activeRole = active?.items.find(item => item.status === "active")?.role;
+  const stageCopy: Record<string, string> = {
+    proposal: "Each provider writes a draft from your brief before seeing the other’s answer.",
+    cross: "Each provider checks the other’s draft for missing details and weak assumptions.",
+    synthesis: "The drafts and feedback are being combined into one document.",
+  };
+  const heading = !connected ? "Waiting for updates" : !active ? "Checking readiness" : active.key === "proposal" ? "Writing independent drafts" : active.key === "cross" ? "Comparing the two drafts" : "Combining the best ideas";
   const doc = p.documents.find((d) => d.number === revisionNumber) ?? current;
   const historical = Boolean(doc && current && doc.number !== current.number);
   const reviews = doc
@@ -406,11 +417,11 @@ export function PlanningView({ run, onExport }: { run: RunProjection; onExport: 
     <>
       <section class="card document" aria-labelledby="document-heading">
         <header class="document-head">
-          <p class="eyebrow">Your answer or plan</p>
+          <p class="eyebrow"><FileText size={15}/> {doc ? "Shared document" : "Workspace"}</p>
           <h2 id="document-heading">
-            {doc?.title ?? (run.completedAt ? "No completed document" : "Building the first answer")}
+            {doc?.title ?? (run.completedAt ? "No completed document" : run.actions.length ? "Waiting for your input" : heading)}
           </h2>
-          <div class="planning-status" aria-label="Document status">
+          {!doc && !run.completedAt ? null : <div class="planning-status" aria-label="Document status">
             <Fact label="Result" tone={resultTone}>
               <strong>{resultLabel}</strong>
             </Fact>
@@ -420,13 +431,13 @@ export function PlanningView({ run, onExport }: { run: RunProjection; onExport: 
             <Fact label="Required conditions" tone={fulfillmentTone}>
               {fulfillmentLabel}
             </Fact>
-          </div>
+          </div>}
         </header>
         {doc ? (
           <>
             <div class="document-toolbar">
               <label class="select-field">
-                Document revision{" "}
+                <span class="sr-only">Document revision</span>{" "}
                 <select value={doc.number} onChange={(e) => {
                   const number = Number(e.currentTarget.value);
                   setRevisionNumber(number === current?.number ? null : number);
@@ -439,11 +450,15 @@ export function PlanningView({ run, onExport }: { run: RunProjection; onExport: 
                   ))}
                 </select>
               </label>
-              <span class="document-meta">
+              <small class="document-meta">
                 Written by {PROVIDER_NAME[doc.author]} · {formatClock(doc.createdAt)}
-                {p.documents.length > 1 ? ` · ${p.documents.length} revisions` : ""}
-              </span>
-              <button type="button" class="btn" onClick={onExport}>
+              </small>
+              <button type="button" class="btn btn-sm" onClick={async () => {
+                try { await navigator.clipboard.writeText("# " + doc.title + "\n\n" + doc.body); setCopy("Copied"); }
+                catch { setCopy("Copy failed"); }
+                setTimeout(() => setCopy(""), 2200);
+              }}>{copy === "Copied" ? <Check size={14}/> : <Copy size={14}/>} {copy || "Copy answer"}</button>
+              <button type="button" class="btn btn-sm" onClick={onExport}>
                 {Icon.download({ size: 15 })} {historical ? "Export latest Markdown" : "Export Markdown"}
               </button>
             </div>
@@ -501,6 +516,8 @@ export function PlanningView({ run, onExport }: { run: RunProjection; onExport: 
               <p>This collaboration ended before a document was produced. Its messages and diagnostics are available below. Start a new collaboration to try again.</p>
             ) : run.actions.length || run.state === "paused" ? (
               <p>The document will appear here after collaboration resumes. {run.actions.length ? "Resolve the request above to continue." : "The collaboration is currently paused."}</p>
+            ) : !connected ? (
+              <p>Duet will refresh the latest activity when the connection returns.</p>
             ) : run.state === "preflight_blocked" ? (
               <p>
                 Provider readiness must be resolved before collaboration can start. No second-provider
@@ -508,25 +525,31 @@ export function PlanningView({ run, onExport }: { run: RunProjection; onExport: 
               </p>
             ) : (
               <>
-                <p>
-                  Each provider first answers on its own, then critiques the other. One document is then
-                  synthesized and reviewed by both. It appears here the moment it exists.
-                </p>
-                <div class="skeleton" aria-hidden="true">
-                  <span />
-                  <span />
-                  <span />
+                <p>{active ? stageCopy[active.key] : "Both subscriptions and the project folder are checked before work begins."}</p>
+                <div class="phase-progress" aria-label="Plan progress">
+                  {stages.map(s => <div key={s.key} class={s.status}>
+                    <span>{s.label === "Independent proposals" ? "Drafts" : s.label === "Synthesis" ? "Combine" : s.label}</span>
+                    <div>{s.items.map(entry => <i class={entry.status}/>)}</div>
+                  </div>)}
                 </div>
+                {activeRole && <p class="now-line"><ProviderMark role={activeRole} size="sm"/> {planningStages(run).now}…</p>}
               </>
             )}
           </div>
         )}
+        {!doc && !run.completedAt && <>
+
+          <div class="early-drafts">{ROLES.map(role => {
+            const proposal = p.steps.find(s => s.key === p.answers.length + "|proposal:" + role)?.output as { title?: string; body?: string } | undefined;
+            return proposal?.body && <details class="draft-preview">
+              <summary><ProviderMark role={role} size="sm"/>{PROVIDER_NAME[role]} · {proposal.title || "Draft"} {Icon.chevron()}</summary>
+              <Markdown text={proposal.body}/>
+            </details>;
+          })}</div>
+        </>}
         <p class="document-caveat">
           {Icon.info({ size: 14 })}
-          <span>
-            Review expresses the providers’ judgments against the available evidence. Agreement does not
-            establish that every claim is true. Implementing this plan requires a separate request.
-          </span>
+          <span>Agreement reflects the supplied evidence. Check important claims before acting on the plan.</span>
         </p>
       </section>
 

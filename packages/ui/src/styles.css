@@ -8,28 +8,28 @@
   color-scheme: light;
 
   --font-sans:
-    -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
+    "Inter Variable", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", system-ui, sans-serif;
   --font-serif: "Iowan Old Style", "Charter", "Georgia", ui-serif, serif;
   --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
 
-  --canvas: #f6f5f1;
+  --canvas: #f6f7fb;
   --surface: #ffffff;
-  --surface-2: #faf9f6;
-  --surface-3: #f0efea;
-  --surface-4: #e8e6df;
-  --text: #1b1b1f;
-  --text-2: #45474f;
-  --text-3: #6b6d76;
-  --line: #e6e4de;
-  --line-2: #d2cfc6;
+  --surface-2: #f7f8fc;
+  --surface-3: #ebedf5;
+  --surface-4: #e4e7f2;
+  --text: #161c31;
+  --text-2: #47506a;
+  --text-3: #606a82;
+  --line: #e1e5ef;
+  --line-2: #d3d8e5;
 
-  --ink: #1b1b1f;
+  --ink: #161c31;
   --ink-hover: #313238;
   --on-ink: #ffffff;
 
-  --accent: #4f46e5;
+  --accent: #5248d8;
   --accent-strong: #3730a3;
-  --accent-soft: #eef0fd;
+  --accent-soft: #eeedff;
   --focus: #4338ca;
 
   --ok: #1d7a4b;
@@ -39,9 +39,9 @@
   --bad: #b3261e;
   --bad-soft: #fdebe9;
 
-  --codex: #1f5fa8;
+  --codex: #355bd6;
   --codex-soft: #e7f0fb;
-  --claude: #b8552d;
+  --claude: #b44928;
   --claude-soft: #fbece4;
   --advisor: #6d4bc3;
   --advisor-soft: #f1ecfb;
@@ -55,22 +55,23 @@
   --radius-lg: 16px;
   --radius-xl: 20px;
 
-  --sidebar-w: 18rem;
+  --sidebar-w: 17.5rem;
+  --display: "Manrope Variable", var(--font-sans);
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --canvas: #121317;
-    --surface: #1a1b20;
-    --surface-2: #1f2026;
-    --surface-3: #26272e;
-    --surface-4: #30323a;
+    --canvas: #10121a;
+    --surface: #191c28;
+    --surface-2: #202433;
+    --surface-3: #262c3f;
+    --surface-4: #303751;
     --text: #f2f2f4;
     --text-2: #c9cbd2;
-    --text-3: #9a9da7;
-    --line: #2b2d34;
-    --line-2: #3d3f48;
+    --text-3: #a7b0c8;
+    --line: #2d3346;
+    --line-2: #414960;
 
     --ink: #f2f2f4;
     --ink-hover: #ffffff;
@@ -103,16 +104,16 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --canvas: #121317;
-  --surface: #1a1b20;
-  --surface-2: #1f2026;
-  --surface-3: #26272e;
-  --surface-4: #30323a;
+  --canvas: #10121a;
+  --surface: #191c28;
+  --surface-2: #202433;
+  --surface-3: #262c3f;
+  --surface-4: #303751;
   --text: #f2f2f4;
   --text-2: #c9cbd2;
-  --text-3: #9a9da7;
-  --line: #2b2d34;
-  --line-2: #3d3f48;
+  --text-3: #a7b0c8;
+  --line: #2d3346;
+  --line-2: #414960;
 
   --ink: #f2f2f4;
   --ink-hover: #ffffff;
@@ -844,26 +845,6 @@ details[open] > summary .disclosure-chevron {
   min-width: 0;
 }
 
-.brand-mark {
-  display: grid;
-  flex: 0 0 auto;
-  grid-template-columns: 1fr 1fr;
-  width: 2.35rem;
-  height: 2.35rem;
-  overflow: hidden;
-  border-radius: 10px;
-  place-items: center;
-  background: linear-gradient(135deg, var(--codex) 0 49%, var(--claude) 51% 100%);
-  box-shadow: var(--shadow-sm);
-}
-
-.brand-mark span {
-  color: var(--on-ink);
-  font-size: 0.72rem;
-  font-weight: 800;
-  letter-spacing: 0.02em;
-}
-
 .brand-text {
   min-width: 0;
 }
@@ -1115,102 +1096,6 @@ details[open] > summary .disclosure-chevron {
 }
 
 /* --------------------------------------------------------------------------
-   Hero composer (no run selected)
-   -------------------------------------------------------------------------- */
-
-.hero {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(15rem, 18rem);
-  gap: 1.25rem;
-  align-items: start;
-  margin-top: clamp(0rem, 4vh, 2.5rem);
-}
-
-.hero-composer {
-  padding: 1.75rem 1.9rem 1.6rem;
-}
-
-.hero-composer h2 {
-  font-size: clamp(1.4rem, 2.4vw, 1.75rem);
-  letter-spacing: -0.02em;
-}
-
-.section-copy {
-  max-width: 44rem;
-  margin-bottom: 1.35rem;
-  color: var(--text-2);
-  font-size: 0.925rem;
-}
-
-.how {
-  padding: 1.35rem 1.4rem;
-  border: 1px dashed var(--line-2);
-  border-radius: var(--radius-lg);
-  color: var(--text-2);
-}
-
-.how h2 {
-  font-size: 0.85rem;
-  font-weight: 700;
-  color: var(--text-2);
-}
-
-.how-steps {
-  display: grid;
-  gap: 0.9rem;
-  margin: 1rem 0;
-  padding: 0;
-  list-style: none;
-}
-
-.how-steps li {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 0.7rem;
-  align-items: start;
-}
-
-.how-index {
-  display: grid;
-  width: 1.6rem;
-  height: 1.6rem;
-  border-radius: 50%;
-  place-items: center;
-  color: var(--on-ink);
-  background: var(--ink);
-  font-size: 0.72rem;
-  font-weight: 700;
-}
-
-.how-steps strong {
-  display: block;
-  margin-bottom: 0.15rem;
-  color: var(--text);
-  font-size: 0.86rem;
-}
-
-.how-steps p {
-  margin: 0;
-  font-size: 0.8rem;
-  line-height: 1.45;
-}
-
-.how-foot {
-  display: flex;
-  gap: 0.4rem;
-  align-items: flex-start;
-  margin: 0;
-  padding-top: 0.9rem;
-  border-top: 1px solid var(--line);
-  font-size: 0.76rem;
-  line-height: 1.45;
-}
-
-.how-foot .icon {
-  margin-top: 0.15rem;
-}
-
-/* --------------------------------------------------------------------------
    Composer form (shared by hero and dialog)
    -------------------------------------------------------------------------- */
 
@@ -1271,23 +1156,6 @@ details[open] > summary .disclosure-chevron {
 .workspace-field {
   display: grid;
   gap: 0.4rem;
-}
-
-.field-label-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0.5rem;
-}
-
-.field-label-row label {
-  display: inline;
-}
-
-.field-hint {
-  color: var(--text-3);
-  font-size: 0.74rem;
-  font-weight: 600;
 }
 
 .workspace-picker-row {
@@ -2933,16 +2801,6 @@ details[open] > summary .disclosure-chevron {
    Responsive
    -------------------------------------------------------------------------- */
 
-@media (max-width: 1100px) {
-  .hero {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .how {
-    order: 2;
-  }
-}
-
 @media (max-width: 900px) {
   .app {
     grid-template-columns: minmax(0, 1fr);
@@ -3003,25 +2861,6 @@ details[open] > summary .disclosure-chevron {
 
   .history-toggle[aria-expanded="true"] .icon {
     transform: rotate(90deg);
-  }
-
-  .run-list ol {
-    display: flex;
-    gap: 0.5rem;
-    padding-bottom: 0.35rem;
-    overflow-x: auto;
-    overflow-y: hidden;
-    scroll-snap-type: x proximity;
-  }
-
-  .run-list li {
-    flex: 0 0 min(15rem, 80vw);
-    scroll-snap-align: start;
-  }
-
-  .run-item {
-    height: 100%;
-    border-color: var(--line);
   }
 
   .sidebar-foot {

@@ -1,3 +1,4 @@
+import { codexBinary as installedCodex } from "@collab/adapters";
 /** Small paired evaluation. Default prepares a protocol; live execution requires explicit budget authorization. */
 import { randomBytes, randomInt } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -51,7 +52,7 @@ async function main() {
   for(const condition of ['single','self-review','two-provider'] as const) {
    if(spent>=auth.maxCalls)throw new Error('EVALUATION_BUDGET_EXHAUSTED');
    const cwd=join(out,`${caseIndex}-${condition}`);mkdirSync(cwd,{recursive:true});
-   const options={codexBinary:'/Applications/ChatGPT.app/Contents/Resources/codex',subscriptionOnly:true,maxCalls:10,maxRevisions:1,outputWords:550,synthesisRole:provider};
+   const options={codexBinary:installedCodex,subscriptionOnly:true,maxCalls:10,maxRevisions:1,outputWords:550,synthesisRole:provider};
    if(condition!=='two-provider')results.push(await evaluateBaseline({caseIndex,condition,provider,cwd,maxWords:550,port:realPlanningPort(options,cwd)}));
    else {
     const test=qualityCases[caseIndex]!;const store=new EventStore(join(cwd,'state.sqlite'));const coordinator=new Coordinator(store,{codexBinary:options.codexBinary});const id=coordinator.createRun({goal:test.brief,completionEvidence:test.required,stopConditions:{maxDurationMinutes:8}},true);const started=Date.now();const runner=new PlanningRunner(store,options);await runner.run(id);const p=store.projection(id).planning!;const doc=p.documents.at(-1)??null;const records=p.steps.filter(s=>s.phase==='usage');

@@ -1,4 +1,8 @@
-import { PhaseTimeline, PlanningView } from "./planning-view.tsx";
+import { ChevronRight, CornerDownRight, Folder, Layers, Radio, SlidersHorizontal } from "lucide-preact";
+import { DuetMark, ProjectHistory, projectName } from "./projects.tsx";
+import { BriefHeader, Examples, ModelFields, Destination, Guide, HowItWorks } from "./brief.tsx";
+import { ActivityRail } from "./activity.tsx";
+import { PlanningView } from "./planning-view.tsx";
 import { Icon, PROVIDER_NAME, ProviderMark, StatusPill, formatClock, humanize, relativeTime, runStatus } from "./ui.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
@@ -98,8 +102,8 @@ async function bootstrap(): Promise<string> {
   if (!response.ok) {
     throw new Error(
       capability
-        ? "The launch capability is invalid, expired, or already used."
-        : "This browser's dashboard session is missing or expired. Open the full launch link shown when you start the app.",
+        ? "This launch link is invalid, expired, or already used. Open Duet.command again for a new link."
+        : "This browser's dashboard session is missing or expired. Double-click Open Duet.command or open the full launch link shown when you start the app.",
     );
   }
   const body = await response.json();
@@ -114,6 +118,12 @@ function mergeRun(runs: RunProjection[], incoming: RunProjection): RunProjection
 }
 
 const ERROR_MESSAGES: Record<string, string> = {
+  ATTACHMENT_TOO_LARGE: "A selected file exceeds 64 KB. Choose a smaller file or paste an excerpt into your brief.",
+  ATTACHMENT_PROJECT_REQUIRED: "Choose the project folder containing your selected files.",
+  CONTEXT_SYMLINK_OR_NOT_FILE: "Select the original text file inside this folder. Links are excluded.",
+  PLANNING_PROJECT_UNAVAILABLE: "This project folder has moved or is unavailable. Restore the folder or choose another project.",
+  PROJECT_ANSWER_UNAVAILABLE: "The earlier answer could not be loaded. Choose another project or remove the earlier answer.",
+  INVALID_PROJECT_SELECTION: "Choose a saved project or provide a different folder.",
   WORKSPACE_MUST_BE_ABSOLUTE: "Enter the full project path, choose a folder, or leave it blank.",
   WORKSPACE_NOT_DIRECTORY: "The project path must point to a folder. Choose a folder or leave it blank.",
   ENOENT: "A selected folder or file could not be found. Check the project path and selected files, or remove them to continue without that context.",
@@ -411,13 +421,17 @@ function ActionDrawer({
 
 /* ---------- composer ---------- */
 
-function projectLabel(path: string): string { return path.split("/").filter(Boolean).at(-1) || "/"; }
-
 interface ComposerProps {
+  goal: string;
+  setGoal: (value: string) => void;
   legacyDemo: boolean;
   csrf: string;
   workspace: string;
-  recentProjects: string[];
+  runs: RunProjection[];
+  projectRunId: string;
+  continueId: string;
+  changeProject: (id: string, path: string) => void;
+  active: boolean;
   applyWorkspace: (path: string) => void;
   chooseWorkspace: () => void;
   workspacePickerOpen: boolean;
@@ -436,7 +450,7 @@ function Composer(props: ComposerProps) {
     legacyDemo,
     csrf,
     workspace,
-    recentProjects,
+    runs, projectRunId, changeProject, active, continueId,
     applyWorkspace,
     chooseWorkspace,
     workspacePickerOpen,
@@ -451,34 +465,22 @@ function Composer(props: ComposerProps) {
   } = props;
   const goalRef = useRef<HTMLTextAreaElement>(null);
   const errorRef = useRef<HTMLParagraphElement>(null);
-  const [goal, setGoal] = useState("");
+  const { goal, setGoal } = props;
   useLayoutEffect(() => {
     if (submitError) errorRef.current?.focus();
   }, [submitError]);
   const workspaceField = (
       <div class="workspace-field">
-        <div class="field-label-row">
-          <label for="workspace">Project or workspace</label>
-          <span class="field-hint">{legacyDemo ? "Workspace" : "Optional · session destination"}</span>
-        </div>
-        {!legacyDemo && recentProjects.length ? (
-          <div>
-            <label for="recent-project">Recent projects</label>
-            <select id="recent-project" value={recentProjects.includes(workspace) ? workspace : ""} onChange={(event) => {
-              if (event.currentTarget.value) applyWorkspace(event.currentTarget.value);
-            }}>
-              <option value="">Choose a recent project…</option>
-              {recentProjects.map((path) => <option key={path} value={path}>{projectLabel(path)} — {path}</option>)}
-            </select>
-          </div>
-        ) : null}
+        {legacyDemo ? <label for="workspace">Project or workspace</label> :
+          <Destination continueId={continueId} runs={runs} active={active} workspace={workspace} projectRunId={projectRunId} change={changeProject} goal={goal}/>}
         <div class="workspace-picker-row">
           <input
             id="workspace"
+            aria-label="Project or workspace"
             name="workspace"
             type="text"
             required={legacyDemo}
-            placeholder={legacyDemo ? "/path/to/project" : "/path/to/project (optional)"}
+            placeholder={legacyDemo ? "/path/to/project" : "Use a local folder instead (optional)"}
             value={workspace}
             onInput={(event) => applyWorkspace(event.currentTarget.value)}
             aria-describedby={
@@ -495,11 +497,7 @@ function Composer(props: ComposerProps) {
             {workspacePickerOpen ? "Choosing…" : "Choose folder…"}
           </button>
         </div>
-        <small id="workspace-help">
-          {legacyDemo
-            ? "Choose a folder from this computer, or enter its absolute path."
-            : "Use this folder for the collaboration and its provider sessions. Its README and selected text files are included as read-only evidence. This does not automatically place sessions in the Codex or Claude desktop project sidebar. Leave blank for a standalone collaboration."}
-        </small>
+        {legacyDemo && <small id="workspace-help">Choose a folder from this computer, or enter its absolute path.</small>}
         {workspacePickerError ? (
           <small id="workspace-picker-error" class="field-error">
             {workspacePickerError}
@@ -510,21 +508,23 @@ function Composer(props: ComposerProps) {
   return (
     <form class="composer" onSubmit={onSubmit} aria-busy={submitting}>
       {legacyDemo ? workspaceField : null}
+      <div class="brief-box">
       <label class="goal-field">
         {legacyDemo
           ? "What should Codex and Claude accomplish together?"
-          : "What would you like help answering, deciding, or planning?"}
+          : "Your brief"}
         <textarea
           ref={goalRef}
           name="goal"
-          rows={5}
+          aria-label={legacyDemo ? undefined : "What would you like help answering, deciding, or planning?"}
+          rows={4}
           required
           value={goal}
           onInput={(event) => setGoal(event.currentTarget.value)}
           placeholder={
             legacyDemo
               ? "Describe the outcome both providers should deliver in the workspace…"
-              : "A question, a decision to make, a rough goal, or an existing proposal to pressure-test…"
+              : "What would you like to figure out together?"
           }
           onKeyDown={(event) => {
             if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
@@ -534,26 +534,9 @@ function Composer(props: ComposerProps) {
           }}
         />
       </label>
-      {!legacyDemo ? (
-        <>
-          {!goal ? (
-            <div class="prompt-examples" role="group" aria-label="Ideas to get started">
-              <span>Try a starting point</span>
-              {[
-                ["Make a plan", "Help me turn this goal into a practical plan: "],
-                ["Compare options", "Help me compare these options and decide which fits best: "],
-                ["Review an idea", "Review this idea, identify weak spots, and suggest improvements: "],
-              ].map(([label, prompt]) => (
-                <button type="button" class="btn btn-sm" onClick={() => {
-                  setGoal(prompt!);
-                  goalRef.current?.focus();
-                }}>{label}</button>
-              ))}
-            </div>
-          ) : null}
-          {workspaceField}
-        </>
-      ) : null}
+      {!legacyDemo && !goal && <Examples onChoose={value => { setGoal(value); goalRef.current?.focus(); }} />}
+      </div>
+      {!legacyDemo && <>{workspaceField}<ModelFields/></>}
       {legacyDemo ? (
         <details class="advanced-settings">
           <summary>
@@ -675,56 +658,24 @@ function Composer(props: ComposerProps) {
         <details class="advanced-settings">
           <summary>
             <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 14 })}</span>
-            Context and limits
+            <SlidersHorizontal size={16} /> Context and limits
           </summary>
           <p class="settings-intro">
-            Read-only sources, no provider tools, adviser off. Both providers see the same saved context. One
-            revision cycle, with one optional final cycle for a specific issue.
+            Both models get the same context. A review can trigger one automatic revision. You can request one final revision.
           </p>
           <div class="settings-grid">
-            <label>
-              Codex model
-              <select name="codexModel">
-                <option value="default">Provider default</option>
-                <option value="gpt-5.6-luna">Luna</option>
-                <option value="gpt-5.6-terra">Terra</option>
-                <option value="gpt-5.6-sol">Sol</option>
-                <option value="gpt-6-astra">Astra</option>
-                <option value="gpt-5.5">GPT-5.5</option>
-                <option value="gpt-5.4-mini">GPT-5.4 Mini</option>
-                <option value="gpt-5.3-codex-spark">Codex Spark</option>
-              </select>
+            <label class="toggle-row settings-wide">
+              <input type="checkbox" name="keepStageThreads" value="yes" />
+              <span>Keep individual Codex threads in recent history
+                <small>By default, each stage is filed in the Codex project and archived after the call. Open any saved session from Activity. Desktop sidebar grouping can differ.</small>
+              </span>
             </label>
-            <label>
-              Codex reasoning
-              <select name="codexEffort">
-                <option value="medium">Medium</option>
-                <option value="high">High</option>
-              </select>
-            </label>
-            <label>
-              Claude model
-              <select name="claudeModel">
-                <option value="default">Provider default</option>
-                <option value="opus[1m]">Opus (1M context)</option>
-                <option value="claude-fable-5[1m]">Fable</option>
-                <option value="sonnet">Sonnet</option>
-              </select>
-            </label>
-            <label>
-              Claude effort
-              <select name="claudeEffort">
-                <option value="medium">Medium</option>
-                <option value="high">High</option>
-              </select>
-            </label>
-            <small class="settings-wide">Selections apply to this run and are checked against your providers’ available models before work starts. Unavailable selections stop with an explanation.</small>
             <label class="settings-wide">
               Selected text files (one path within the optional project per line)
               <textarea name="attachmentPaths" rows={3} placeholder="requirements.md" />
               <small>
-                Text snapshots are redacted, bounded, and stored with this run. Binary files and oversized
-                files are omitted with an explanation.
+                Choose text files up to 64 KB each. Duet saves redacted snapshots and skips binary files
+                or files beyond the combined 160 KB limit.
               </small>
             </label>
             <label class="settings-wide">
@@ -753,7 +704,7 @@ function Composer(props: ComposerProps) {
           {Icon.lock({ size: 13 })}
           {legacyDemo
             ? "Both providers must prove a subscription billing route before any model turn starts."
-            : "No model call starts until both providers prove a billing route. Sources stay read-only."}
+            : "Read-only sources. Both subscriptions are checked before work starts."}
         </small>
         <div class="composer-submit">
           <button class="btn btn-primary btn-lg" type="submit" disabled={!csrf || submitting}>
@@ -791,7 +742,7 @@ function ComposerDialog({ open, onClose, onClosed, children }: { open: boolean; 
       <div class="dialog-panel">
         <div class="dialog-head">
           <div>
-            <p class="eyebrow">Start something new</p>
+            <p class="eyebrow">Duet workspace</p>
             <h2 id="new-run-heading">New collaboration</h2>
           </div>
           <button type="button" class="btn btn-icon" onClick={onClose} aria-label="Close">
@@ -855,13 +806,10 @@ function Sidebar({
     <aside class="sidebar">
       <div class="sidebar-top">
         <div class="brand">
-          <span class="brand-mark" aria-hidden="true">
-            <span>C</span>
-            <span>A</span>
-          </span>
+          <DuetMark />
           <div class="brand-text">
-            <h1>Codex + Claude</h1>
-            <p>Two views, one reviewed answer</p>
+            <h1>Duet</h1>
+            <p>Codex + Claude</p>
           </div>
         </div>
         {hideNew ? null : (
@@ -875,90 +823,14 @@ function Sidebar({
         {Icon.chevron({ size: 16 })}
       </button>
       <nav id="collaboration-history" class={`run-list${historyOpen ? " run-list-open" : ""}`} aria-labelledby="run-list-heading">
-        <h2 id="run-list-heading">
-          Collaborations <span class="count">{runs.length}</span>
-        </h2>
-        {runs.length ? (
-          <ol>
-            {runs.map((run) => {
-              const status = runStatus(run);
-              const selected = run.runId === selectedId;
-              return (
-                <li key={run.runId}>
-                  <button
-                    type="button"
-                    class={selected ? "run-item run-item-selected" : "run-item"}
-                    aria-current={selected ? "true" : undefined}
-                    onClick={() => { onSelect(run.runId); setHistoryOpen(false); }}
-                  >
-                    <span class={`status-dot tone-${status.tone}`} aria-hidden="true" />
-                    <span class="run-item-body">
-                      <span class="run-item-goal">{run.goal?.goal ?? run.runId}</span>
-                      {run.goal?.projectContext ? (
-                        <span class="run-item-meta" title={run.goal.projectContext}>
-                          {Icon.folder({ size: 12 })} {projectLabel(run.goal.projectContext)}
-                        </span>
-                      ) : null}
-                      <span class="run-item-meta">
-                        <span class={`run-item-status tone-${status.tone}`}>{status.label}</span>
-                        <span aria-hidden="true"> · </span>
-                        <span>{relativeTime(run.goal?.createdAt, now) || humanize(run.state)}</span>
-                      </span>
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ol>
-        ) : (
-          <p class="run-list-empty">Runs you start appear here and survive restarts.</p>
-        )}
+        <ProjectHistory runs={runs} selectedId={selectedId} now={now} onSelect={id => { onSelect(id); setHistoryOpen(false); }} />
       </nav>
       <div class="sidebar-foot">
         <ThemeToggle theme={theme} onChange={onTheme} />
         <span class="local-badge" title="The service listens on 127.0.0.1 only and never writes to your sources.">
-          <span class="local-dot" aria-hidden="true" /> Loopback only
+          <span class="local-dot" aria-hidden="true" /> Local workspace
         </span>
       </div>
-    </aside>
-  );
-}
-
-function HowItWorks() {
-  const steps = [
-    {
-      title: "Independent proposals",
-      copy: "Codex and Claude each answer from the same evidence packet without seeing the other.",
-    },
-    {
-      title: "Cross-review",
-      copy: "Each provider critiques the other’s answer with concrete, evidence-referenced objections.",
-    },
-    {
-      title: "Synthesis and review",
-      copy: "One document is written, then both review it. A material objection triggers a revision; dissent is preserved.",
-    },
-  ];
-  return (
-    <aside class="how" aria-labelledby="how-heading">
-      <h2 id="how-heading">How a collaboration works</h2>
-      <ol class="how-steps">
-        {steps.map((step, index) => (
-          <li key={step.title}>
-            <span class="how-index" aria-hidden="true">
-              {index + 1}
-            </span>
-            <div>
-              <strong>{step.title}</strong>
-              <p>{step.copy}</p>
-            </div>
-          </li>
-        ))}
-      </ol>
-      <p class="how-foot">
-        {Icon.lock({ size: 13 })} History is saved on this machine. The selected evidence is sent to Codex
-        and Claude for review. Providers cannot browse or change your files.
-      </p>
     </aside>
   );
 }
@@ -1051,19 +923,22 @@ function LegacyBrowser({
 /* ---------- run header ---------- */
 
 function RunHeader({
-  run,
+  run, connected,
   now,
   exportOutcome,
   onCancel,
+  onContinue,
   onExport,
 }: {
   run: RunProjection;
   now: number;
+  connected: boolean;
   exportOutcome: { runId: string; destination: string } | null;
   onCancel: () => void;
+  onContinue: () => void;
   onExport: () => void;
 }) {
-  const status = runStatus(run);
+  const status = !connected && !run.completedAt ? { label: "Reconnecting", tone: "muted" as const } : runStatus(run);
   const started = run.goal?.createdAt;
   // A long brief is clamped so the run's status and answer stay near the top;
   // the full text remains in the heading for assistive technology and tests.
@@ -1073,7 +948,7 @@ function RunHeader({
   useEffect(() => setBriefExpanded(false), [run.runId]);
   const calls = Object.values(run.budgets.provider).reduce((n, b) => n + b.consumed, 0);
   const limit = Object.values(run.budgets.provider).reduce((n, b) => n + b.limit, 0);
-  const finishedPlan = Boolean(run.planning && run.completedAt);
+
   const providerSummary = (
     <div class="run-meta-line">
       {(["codex", "claude"] as const).map((role) => (
@@ -1137,22 +1012,13 @@ function RunHeader({
               {Icon.stop({ size: 14 })} Cancel
             </button>
           ) : (
-            <button type="button" class="btn" onClick={onExport}>
-              {Icon.download({ size: 15 })} Export run
-            </button>
+            run.planning ? <button type="button" class="btn btn-primary" onClick={onContinue}>
+              <CornerDownRight size={16}/> Continue in project
+            </button> : <button type="button" class="btn" onClick={onExport}>{Icon.download({ size: 15 })} Export run</button>
           )}
         </div>
       </div>
-      {run.planning && run.goal?.projectContext ? (
-        <div class="run-meta-line" aria-label="Collaboration project">
-          <span class="chip chip-muted chip-path" title={run.goal.projectContext}>
-            {Icon.folder({ size: 13 })} Project: {projectLabel(run.goal.projectContext)}
-          </span>
-        </div>
-      ) : null}
-      {run.planning ? (
-        <PhaseTimeline run={run} />
-      ) : (
+      {run.planning ? null : (
         <div class="run-snapshot" aria-label="Collaboration snapshot">
           <div>
             <span>Codex</span>
@@ -1174,7 +1040,7 @@ function RunHeader({
           </div>
         </div>
       )}
-      {finishedPlan ? null : providerSummary}
+      {run.planning ? null : providerSummary}
       {exportOutcome && exportOutcome.runId === run.runId ? (
         <p class="export-note">
           {Icon.check({ size: 14 })}
@@ -1188,10 +1054,13 @@ function RunHeader({
         <summary>
           <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 14 })}</span>
           <span>Run details</span>
-          <small>{finishedPlan ? `${calls} of ${limit} calls used · provider and run diagnostics` : "Permissions, resources, limits, and diagnostics"}</small>
+          <small>{run.planning ? `${calls} provider calls · ${run.goal?.stopConditions?.maxDurationMinutes ?? 12} min limit` : "Permissions, resources, limits, and diagnostics"}</small>
         </summary>
         <div class="run-details-body">
-          {finishedPlan ? providerSummary : null}
+          {run.planning ? <>{providerSummary}
+            <p class="project-info"><Folder size={15}/>{run.goal?.workspace}</p>
+            <button type="button" class="btn btn-sm" onClick={onExport}>{Icon.download()} Export run</button>
+          </> : null}
           <div class="run-meta">
             {run.planning ? null : <span
               class={
@@ -1619,9 +1488,13 @@ export function App() {
   const [submitError, setSubmitError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const [goal, setGoal] = useState("");
   const [composerVersion, setComposerVersion] = useState(0);
   const focusRun = useRef(false);
   const [workspace, setWorkspace] = useState("");
+  const [projectRunId, setProjectRunId] = useState("");
+  const [continueId, setContinueId] = useState("");
+  const [connected, setConnected] = useState(false);
   const [workspacePickerError, setWorkspacePickerError] = useState("");
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   const [readableRootsText, setReadableRootsText] = useState("");
@@ -1645,10 +1518,15 @@ export function App() {
     }
   }, [theme]);
 
-  // Agents almost always need to at least read the folder enclosing the
-  // workspace (monorepo root, sibling docs). Suggest it automatically so
-  // the common case needs no typing; the user can clear or replace it.
+  function changeProject(id: string, path: string) {
+    setContinueId("");
+    setProjectRunId(id);
+    setWorkspace(path);
+  }
+
   function applyWorkspace(path: string): void {
+    setContinueId("");
+    setProjectRunId("");
     setWorkspace(path);
     if (!legacyDemo || readableRootsTouched) return;
     const trimmed = path.replace(/\/+$/, "");
@@ -1793,7 +1671,14 @@ export function App() {
     ]);
     if (!response.ok || !systemResponse.ok) throw new Error("Unable to load collaboration history.");
     const [next, system] = await Promise.all([response.json(), systemResponse.json()]);
-    setRuns(next);
+    setRuns(current => {
+      const latest = new Map(current.map(run => [run.runId, run]));
+      const incoming = new Set((next as RunProjection[]).map(run => run.runId));
+      return [...current.filter(run => !incoming.has(run.runId)), ...(next as RunProjection[]).map(run => {
+        const saved = latest.get(run.runId);
+        return saved && saved.seq > run.seq ? saved : run;
+      })];
+    });
     setResourceState(system);
     if (system.legacyTasksEnabled) {
       const legacyResponse = await fetch("/api/legacy-tasks", {
@@ -1810,19 +1695,29 @@ export function App() {
     setSelectedRunId(
       (current) =>
         current ??
+        (next as RunProjection[]).find((run) => run.planning && run.runId === new URLSearchParams(location.search).get("run"))?.runId ??
         (next as RunProjection[]).find((run) => run.actions.length > 0)?.runId ??
-        (next as RunProjection[]).at(0)?.runId ??
+        (next as RunProjection[]).find((run) => !run.completedAt)?.runId ??
+        (next as RunProjection[]).find(run => legacyDemo || Boolean(run.planning))?.runId ??
         null,
     );
   }
 
   useEffect(() => {
     let events: EventSource | null = null;
+    let disposed = false;
     bootstrap()
       .then(async (token) => {
         setCsrf(token);
         await refresh();
+        if (disposed) return;
         events = new EventSource("/api/events", { withCredentials: true });
+        events.addEventListener("ready", () => {
+          setConnected(true);
+          // Close the initial fetch/subscribe gap and recover any missed events on reconnect.
+          void refresh().catch(() => setNotice("Couldn't sync history. Reload to check the latest status."));
+        });
+        events.onerror = () => setConnected(false);
         events.addEventListener("projection", (event) => {
           const projection = JSON.parse((event as MessageEvent).data) as RunProjection;
           // Keep history targets steady while background runs stream updates.
@@ -1844,8 +1739,16 @@ export function App() {
         });
       })
       .catch((caught) => setFatalError(caught instanceof Error ? caught.message : String(caught)));
-    return () => events?.close();
+    return () => { disposed = true; events?.close(); };
   }, []);
+
+  useLayoutEffect(() => {
+    if (!selectedRunId) return;
+    const url = new URL(location.href);
+    if (selected?.planning) url.searchParams.set("run", selectedRunId);
+    else url.searchParams.delete("run");
+    history.replaceState(null, "", url);
+  }, [selectedRunId]);
 
   async function createRun(event: Event): Promise<void> {
     event.preventDefault();
@@ -1884,7 +1787,11 @@ export function App() {
         body: JSON.stringify({
           goal: form.get("goal"),
           workflow: legacyDemo ? "execution" : "planning",
-          ...(!legacyDemo ? { planningModels: {
+          ...(!legacyDemo ? {
+            ...(form.get("projectRunId") ? { projectRunId: form.get("projectRunId"), includeAnswer: form.has("includeAnswer") } : {}),
+            ...(form.get("projectName") ? {projectName: form.get("projectName")} : {}),
+            freshProject: form.has("freshProject"), keepStageThreads: form.has("keepStageThreads"),
+            planningModels: {
             codex: { model: form.get("codexModel"), effort: form.get("codexEffort") },
             claude: { model: form.get("claudeModel"), effort: form.get("claudeEffort") },
           } } : {}),
@@ -1926,7 +1833,9 @@ export function App() {
       focusRun.current = true;
       setSelectedRunId(body.runId);
       setCreatorOpen(false);
+      setGoal("");
       setComposerVersion((version) => version + 1);
+      if (!legacyDemo) changeProject("", "");
       setExportOutcome(null);
     } catch {
       setSubmitError("The connection was interrupted. Your draft is preserved. Check collaboration history before retrying in case the run already started.");
@@ -2066,11 +1975,8 @@ export function App() {
     return (
       <main class="fatal">
         <div class="card fatal-card">
-          <span class="brand-mark" aria-hidden="true">
-            <span>C</span>
-            <span>A</span>
-          </span>
-          <h1>Collaboration dashboard</h1>
+          <DuetMark/>
+          <h1>Duet</h1>
           <div role="alert" class="error">
             {fatalError}
           </div>
@@ -2080,10 +1986,11 @@ export function App() {
   }
 
   const composerProps: ComposerProps = {
+    goal, setGoal,
     legacyDemo,
     csrf,
     workspace,
-    recentProjects: [...new Set(runs.map((run) => run.goal?.projectContext).filter((path): path is string => Boolean(path)))],
+    runs, continueId, projectRunId, changeProject, active: Boolean(csrf && (heroComposer || dialogComposer) && !legacyDemo),
     applyWorkspace,
     chooseWorkspace,
     workspacePickerOpen,
@@ -2124,6 +2031,15 @@ export function App() {
       />
       <main class="main" id="main-content" tabIndex={-1}>
         <div class="main-inner">
+          <div class="workspace-bar">
+            <div class="breadcrumb">
+              <Layers size={16} aria-hidden="true"/> <span>Workspace</span><ChevronRight size={14} aria-hidden="true"/>
+              {selected ? <span aria-label="Collaboration project"><strong title={selected.goal?.workspace}>{projectName(selected)}</strong></span> : <strong>New task</strong>}
+            </div>
+            {!legacyDemo && <Guide/>}
+            <span class={connected ? "stream-badge" : "stream-badge stale"}><Radio size={15}/>{connected ? "Live" : "Connecting"}</span>
+          </div>
+          {csrf && !connected && <div role="status" class="banner banner-warn">Reconnecting to the local service. Progress may be out of date.</div>}
           {notice ? (
             <div role="alert" class="banner banner-error">
               <span class="banner-icon" aria-hidden="true">
@@ -2150,13 +2066,7 @@ export function App() {
           {heroComposer ? (
             <div class="hero">
               <section class="card hero-composer" aria-labelledby="new-run-heading">
-                <p class="eyebrow">Start something new</p>
-                <h2 id="new-run-heading">New collaboration</h2>
-                <p class="section-copy">
-                  {legacyDemo
-                    ? "Choose a local workspace and describe the outcome. The safe defaults handle the rest."
-                    : "Describe what you want to answer, decide, or plan. Codex and Claude work it independently, review each other, and hand you one reviewed document."}
-                </p>
+                {legacyDemo ? <h2 id="new-run-heading">New collaboration</h2> : <BriefHeader/>}
                 <Composer key={composerVersion} {...composerProps} />
               </section>
               <HowItWorks />
@@ -2166,17 +2076,32 @@ export function App() {
           {selected ? (
             <div class="run-workspace" key={selected.runId}>
               <RunHeader
+                connected={connected}
                 run={selected}
                 now={now}
                 exportOutcome={exportOutcome}
+                onContinue={() => {
+                  changeProject(selected.runId, selected.goal?.projectContext || "");
+                  setContinueId(selected.runId);
+                  setCreatorOpen(true);
+                }}
                 onCancel={cancelRun}
                 onExport={exportRun}
               />
+              {selected.goal?.continuation && <button type="button" class="parent-link" onClick={() => {
+                focusRun.current = true;
+                setSelectedRunId(selected.goal!.continuation!.runId);
+              }}><CornerDownRight size={14}/> Continued from {runs.find(r => r.runId === selected.goal?.continuation?.runId)?.planning?.documents.at(-1)?.title || "an earlier answer"}</button>}
               {selected.actions.length ? (
                 <ActionDrawer actions={selected.actions} onRetry={retryPreflight} onAction={decideAction} />
               ) : null}
               {selected.planning ? (
-                <PlanningView key={selected.runId} run={selected} onExport={exportRun} />
+                <div class="study">
+                  <ActivityRail run={selected} connected={connected} csrf={csrf} />
+                  <div class="reading-pane">
+                    <PlanningView connected={connected} key={selected.runId} run={selected} onExport={exportRun} />
+                  </div>
+                </div>
               ) : (
                 <ExecutionView
                   run={selected}

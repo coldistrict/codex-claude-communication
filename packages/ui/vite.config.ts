@@ -5,6 +5,7 @@ export default defineConfig({
   plugins: [preact()],
   build: {
     target: "es2022",
+    assetsInlineLimit: 0,
     sourcemap: true,
   },
 });

@@ -534,6 +534,9 @@ export class EventStore {
       if (!goal || goal.runId !== command.runId || goal.digest !== digest({
         goal: goal.goal,
         ...(goal.workflow ? { workflow: goal.workflow, projectContext: goal.projectContext ?? null } : {}),
+        ...(goal.projectName !== undefined ? { projectName: goal.projectName } : {}),
+        ...(goal.keepStageThreads !== undefined ? { keepStageThreads: goal.keepStageThreads } : {}),
+        ...(goal.continuation ? { continuation: goal.continuation } : {}),
         ...(goal.planningModels ? { planningModels: goal.planningModels } : {}),
         workspace: goal.workspace,
         constraints: goal.constraints,
