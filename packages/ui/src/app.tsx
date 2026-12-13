@@ -1,4 +1,4 @@
-import { ChevronRight, CornerDownRight, Folder, Layers, Radio, SlidersHorizontal } from "lucide-preact";
+import { ChevronRight, CornerDownRight, Folder, Layers, Radio } from "lucide-preact";
 import { DuetMark, ProjectHistory, projectName } from "./projects.tsx";
 import { BriefHeader, Examples, ModelFields, Destination, Guide, HowItWorks } from "./brief.tsx";
 import { ActivityRail } from "./activity.tsx";
@@ -7,7 +7,8 @@ import { PlanningView } from "./planning-view.tsx";
 import { Icon, PROVIDER_NAME, ProviderMark, StatusPill, formatClock, humanize, relativeTime, runStatus } from "./ui.tsx";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { ComponentChildren } from "preact";
-import { DEFAULT_PLANNING_CALL_LIMIT, MIN_PLANNING_CALLS_PER_PROVIDER } from "@collab/contracts";
+import { ReviewSettings, reviewNames } from "./review-settings.tsx";
+import { getPlanningLimits, MIN_COMBINED_PLANNING_CALLS, MIN_PLANNING_CALLS_PER_PROVIDER, PLANNING_FILE_BUDGET_BYTES, PLANNING_PROFILES } from "@collab/contracts";
 import type {
   ActionCard,
   AgentActivityEntry,
@@ -103,8 +104,11 @@ const ERROR_MESSAGES: Record<string, string> = {
   SESSION_MISSING: "Reopen Duet to restore your browser session, then try again.",
   SESSION_INVALID_OR_EXPIRED: "Your session has expired. Reopen Duet to sign in again.",
   CSRF_REJECTED: "The browser session changed in another tab. Try again.",
-  PLANNING_BUDGET_TOO_SMALL: `Allow at least ${MIN_PLANNING_CALLS_PER_PROVIDER} calls per provider for the first document and both reviews.`,
-  ATTACHMENT_TOO_LARGE: "A selected file exceeds 64 KB. Choose a smaller file or paste an excerpt into your brief.",
+  INVALID_PLANNING_PROFILE: "Choose Quick, Standard or Deep review.",
+  INVALID_WORK_BUDGET: `Choose whole numbers up to ${PLANNING_PROFILES.deep.perProvider} calls each and ${PLANNING_PROFILES.deep.maxCalls} combined.`,
+  INVALID_MAX_DURATION_MINUTES: `Choose a whole number from 1 to ${PLANNING_PROFILES.deep.maxDurationMinutes} minutes.`,
+  PLANNING_BUDGET_TOO_SMALL: `Allow at least ${MIN_PLANNING_CALLS_PER_PROVIDER} calls per provider and ${MIN_COMBINED_PLANNING_CALLS} combined for the first document and both reviews.`,
+  ATTACHMENT_TOO_LARGE: `A selected file exceeds the shared ${PLANNING_FILE_BUDGET_BYTES / 1000} KB limit. Choose a smaller file or paste an excerpt into your brief.`,
   ATTACHMENT_PROJECT_REQUIRED: "Choose the project folder containing your selected files.",
   CONTEXT_SYMLINK_OR_NOT_FILE: "Select the original text file inside this folder. Links are excluded.",
   CONTEXT_PATH_FORBIDDEN: "Remove credential files and private keys from your selection. Choose a text file without secrets.",
@@ -644,46 +648,7 @@ function Composer(props: ComposerProps) {
           </p>
         </details>
       ) : (
-        <details class="advanced-settings">
-          <summary>
-            <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 14 })}</span>
-            <SlidersHorizontal size={16} /> Context and limits
-          </summary>
-          <p class="settings-intro">
-            Both models get the same context. Each revision needs at least three calls, including both reviews.
-            The combined limit is {DEFAULT_PLANNING_CALL_LIMIT} calls, including corrections.
-          </p>
-          <div class="settings-grid">
-            <label class="toggle-row settings-wide">
-              <input type="checkbox" name="keepStageThreads" value="yes" />
-              <span>Keep individual Codex threads in recent history
-                <small>By default, each stage is filed in the Codex project and archived after the call. Open any saved session from Activity. Desktop sidebar grouping can differ.</small>
-              </span>
-            </label>
-            <label class="settings-wide">
-              Selected text files (one path within the optional project per line)
-              {/* A relative path belongs only to the folder where it was selected. */}
-              <textarea key={workspace.trim() || projectRunId} name="attachmentPaths" rows={3} placeholder="requirements.md" />
-              <small>
-                Changing folders clears this list. Choose text files up to 64 KB each. Duet saves redacted snapshots and skips binary files
-                or files beyond the combined 160 KB limit.
-              </small>
-            </label>
-            <label class="settings-wide">
-              Required conditions (optional, one per line)
-              <textarea name="completionEvidence" rows={3} placeholder="Fit the plan into two hours per week." />
-              <small>Each condition is checked explicitly by both reviewers before the answer counts as ready.</small>
-            </label>
-            <label>
-              Calls per provider (minimum {MIN_PLANNING_CALLS_PER_PROVIDER}, default 9)
-              <input name="perProvider" type="number" min={MIN_PLANNING_CALLS_PER_PROVIDER} max={12} />
-            </label>
-            <label>
-              Stop after provider work (minutes, default 12)
-              <input name="maxDurationMinutes" type="number" min={1} max={30} />
-            </label>
-          </div>
-        </details>
+        <ReviewSettings projectKey={workspace.trim() || projectRunId} />
       )}
       </fieldset>
       {submitError ? (
@@ -939,7 +904,11 @@ function RunHeader({
   const [briefExpanded, setBriefExpanded] = useState(false);
   useEffect(() => setBriefExpanded(false), [run.runId]);
   const calls = Object.values(run.budgets.provider).reduce((n, b) => n + b.consumed, 0);
-  const limit = Object.values(run.budgets.provider).reduce((n, b) => n + b.limit, 0);
+  const profile = run.goal?.planningProfile ?? "standard";
+  const defaults = getPlanningLimits(profile);
+  const limit = run.planning
+    ? run.goal?.usefulWorkBudget.combined ?? defaults.maxCalls
+    : Object.values(run.budgets.provider).reduce((n, b) => n + b.limit, 0);
 
   const providerSummary = (
     <div class="run-meta-line">
@@ -1046,7 +1015,7 @@ function RunHeader({
         <summary>
           <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 14 })}</span>
           <span>Run details</span>
-          <small>{run.planning ? `${calls} provider calls · ${run.goal?.stopConditions?.maxDurationMinutes ?? 12} min limit` : "Permissions, resources, limits, and diagnostics"}</small>
+          <small>{run.planning ? `${reviewNames[profile]} · ${calls} of ${limit} calls · ${run.goal?.stopConditions?.maxDurationMinutes ?? defaults.maxDurationMinutes} min limit` : "Permissions, resources, limits, and diagnostics"}</small>
         </summary>
         <div class="run-details-body">
           {run.planning ? <>{providerSummary}
@@ -1790,9 +1759,11 @@ export function App() {
     setSubmitError("");
     try {
       const perProvider = Number(form.get("perProvider"));
+      const combined = Number(form.get("combined"));
       const perMaterialChallenge = Number(form.get("perMaterialChallenge"));
       const budgets = {
         ...(Number.isInteger(perProvider) && perProvider > 0 ? { perProvider } : {}),
+        ...(!legacyDemo && Number.isInteger(combined) && combined > 0 ? { combined } : {}),
         ...(Number.isInteger(perMaterialChallenge) && perMaterialChallenge > 0 ? { perMaterialChallenge } : {}),
       };
       const attachmentPaths = String(form.get("attachmentPaths") ?? "")
@@ -1812,6 +1783,7 @@ export function App() {
           ...(form.get("projectName") ? { projectName: form.get("projectName") } : {}),
           freshProject: form.has("freshProject"),
           keepStageThreads: form.has("keepStageThreads"),
+          planningProfile: form.get("planningProfile"),
           planningModels: {
             codex: { model: form.get("codexModel"), effort: form.get("codexEffort") },
             claude: { model: form.get("claudeModel"), effort: form.get("claudeEffort") },

@@ -94,6 +94,19 @@ button svg, .how svg, .breadcrumb svg { flex-shrink: 0; }
 .model-field select { font-size: .75rem; padding: .45rem 1.7rem .45rem .52rem; border-color: transparent; background-color: var(--surface-2); box-shadow: none; text-overflow: ellipsis; }
 .model-field select:hover { border-color: var(--line-2); }
 .model-field > span { grid-column: 1/-1; }
+.review-mode { display: flex; flex-wrap: wrap; gap: .55rem 1rem; align-items: center; }
+.review-mode > span { font-size: .83rem; font-weight: 650; }
+.review-mode [role=radiogroup] { display: flex; flex-wrap: wrap; gap: .4rem; }
+.review-mode label { display: flex; align-items: center; gap: .44rem; font-size: .8rem; border: 1px solid var(--line); border-radius: 8px; padding: .5rem .7rem; cursor: pointer; }
+.review-mode label:hover { border-color: var(--line-2); }
+.review-mode label:has(:checked) { color: var(--accent-strong); background: var(--accent-soft); border-color: var(--accent); }
+.review-mode label:has(:focus-visible) { outline: 3px solid var(--focus); outline-offset: 2px; }
+.review-mode input { width: 1rem; height: 1rem; margin: 0; padding: 0; box-shadow: none; accent-color: var(--accent); cursor: inherit; }
+.review-mode small, .limits-summary small { color: var(--text-3); font-size: .76rem; font-weight: 450; line-height: 1.45; }
+.review-mode small { flex-basis: 100%; }
+.limits-summary { display: flex; align-items: baseline; gap: .18rem .8rem; flex-wrap: wrap; min-width: 0; }
+.review-limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr)); gap: .6rem .9rem; align-items: end; }
+.review-limits label { font-size: .8rem; }
 .provider-mark-codex { background: var(--codex-soft); color: var(--codex); }
 .provider-mark-claude { background: var(--claude-soft); color: var(--claude); }
 .provider-mark-sm svg { max-width: 85%; }
@@ -111,6 +124,8 @@ button svg, .how svg, .breadcrumb svg { flex-shrink: 0; }
 .dialog-head .eyebrow { margin-bottom: .3rem; }
 
 /* Review and activity */
+.review-outcome { display: grid; gap: .3rem; font-size: .82rem; color: var(--text-2); }
+.review-outcome p { margin: 0; }
 .run-workspace, .reading-pane { display: grid; grid-template-columns:minmax(0,1fr); gap: 1.3rem; min-width: 0; }
 .run-header { background: none; box-shadow: none; border: 0; padding: .24rem 0 0; gap: .78rem; }
 .run-header h2 { font-weight: 745; letter-spacing: -.032em; font-size: clamp(1.3rem,2.2vw,1.8rem); }

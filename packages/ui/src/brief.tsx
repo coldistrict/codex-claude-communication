@@ -318,9 +318,14 @@ export function Guide() {
               <MessagesSquare size={17} /> Follow the review
             </h3>
             <p>
-              Codex and Claude take turns. Each drafts independently, then reviews the other’s work. They both
-              check the combined answer. A first pass usually takes seven calls. Revisions and corrections use
-              more of your allowance.
+              Codex and Claude draft independently. In a challenge round, each checks the other’s work.
+              Deep review lets them answer each other’s objections in later rounds. Codex then combines
+              the drafts and both models review the result.
+            </p>
+            <p>
+              A revision changes the shared document, then both models review it again. The first pass
+              needs seven calls. Extra rounds, revisions and corrections use more of your allowance.
+              Work can end with a disagreement if progress stalls or a limit is reached.
             </p>
             <p>
               Activity shows who is working and what comes next. Select a finished call to read the response.

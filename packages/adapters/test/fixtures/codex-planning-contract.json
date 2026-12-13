@@ -1,5 +1,5 @@
 {
-  "source": "codex-cli 0.177.1",
+  "source": "codex-cli 0.177.3",
   "fullSchemaCanonicalSha256": "a3e50dddaa0d04e8e261e31fe2fbb1f3679e7968dd7e45202b6a1aa08acc1518",
   "description": "Unmodified definitions selected from the observed official schema. Production preflight validates the complete runtime-generated schema hash.",
   "definitions": {

@@ -179,9 +179,35 @@ it('keeps session labels compact and distinguishes repairs and runs', () => {
   expect(planningSessionTitle('Same task', 'run_abcdef01', 'proposal')).not.toBe(planningSessionTitle('Same task', 'run_abcdef02', 'proposal'));
 });
 
+it('allows a single selected text file to fill the shared 160 KB before considering the README', () => {
+  const { project, coordinator, store } = setup();
+  const content = 'é'.repeat(80_000);
+  writeFileSync(join(project, 'plan.md'), content);
+  const id = coordinator.createRun({ goal: 'Review', workspace: project, attachmentPaths: ['plan.md'] }, true);
+  const goal = store.projection(id).goal!;
+  expect(goal.attachments?.[0]?.size).toBe(160_000);
+  const { context, notes } = collectPlanningContext(goal);
+  expect(context.slice(2).map(e => e.source)).toEqual(['plan.md']);
+  expect(context[2]?.content === content).toBe(true);
+  expect(notes).toContainEqual(expect.stringContaining('README.md'));
+});
+
+it('only shares a README above 64 KB when explicitly selected', () => {
+  const { project, coordinator, store } = setup();
+  const content = 'a'.repeat(64_001);
+  writeFileSync(join(project, 'README.md'), content);
+  for (const selected of [false, true]) {
+    const id = coordinator.createRun({
+      goal: 'Review', workspace: project, attachmentPaths: selected ? ['README.md'] : [],
+    }, true);
+    const { context } = collectPlanningContext(store.projection(id).goal!);
+    expect(context.some(e => e.source === 'README.md' && e.content === content)).toBe(selected);
+  }
+});
+
 it('rejects oversized selected files before saving a task or sending context', () => {
   const { project, coordinator, store } = setup();
-  writeFileSync(join(project, 'long.txt'), 'a'.repeat(64_001));
+  writeFileSync(join(project, 'long.txt'), 'é'.repeat(80_000) + 'a');
   expect(() => coordinator.createRun({ goal: 'Review', workspace: project, attachmentPaths: ['long.txt'] }, true))
     .toThrow('ATTACHMENT_TOO_LARGE');
   expect(store.listRunIds()).toEqual([]);
@@ -201,7 +227,7 @@ it('rejects credential paths before the attachment size check and before recordi
   const { project, coordinator, store } = setup();
   mkdirSync(join(project, 'nested'));
   writeFileSync(join(project, '.env.local'), 'fixture');
-  writeFileSync(join(project, 'nested', 'AUTH.json'), 'a'.repeat(64_001));
+  writeFileSync(join(project, 'nested', 'AUTH.json'), 'a'.repeat(160_001));
   for (const path of ['.env.local', join(project, 'nested', 'AUTH.json')]) {
     expect(() => coordinator.createRun({ goal: 'Review', workspace: project, attachmentPaths: [path] }, true))
       .toThrow('CONTEXT_PATH_FORBIDDEN');
@@ -224,7 +250,7 @@ it.each(['oversized', 'over total budget'])('blocks a changed attachment even wh
   const paths = reason === 'oversized' ? ['notes.txt'] : ['first.txt', 'second.txt', 'notes.txt'];
   for (const name of paths) writeFileSync(join(project, name), 'a'.repeat(60_000));
   const id = coordinator.createRun({ goal: 'Review', workspace: project, attachmentPaths: paths }, true);
-  writeFileSync(join(project, 'notes.txt'), 'b'.repeat(reason === 'oversized' ? 64_001 : 60_000));
+  writeFileSync(join(project, 'notes.txt'), 'b'.repeat(reason === 'oversized' ? 160_001 : 60_000));
   const factory = vi.fn(() => fixturePort());
   await new PlanningRunner(store, { codexBinary: '/unused', portFactory: factory }).run(id);
   expect(factory).not.toHaveBeenCalled();

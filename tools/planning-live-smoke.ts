@@ -19,7 +19,7 @@ try {
  const page=await browser.newPage({viewport:{width:1360,height:1000}});await page.goto(address.launchUrl);
  await page.getByLabel('What would you like help answering, deciding, or planning?').fill('Help me create a practical four-week plan to learn basic spreadsheet skills from scratch. I can study two hours per week. My rough note says this gives me twelve total hours, so please check that assumption. Use only this supplied context; no current product recommendations or external facts are needed. Give a realistic schedule, concrete practice tasks, a progress check, and important assumptions. Keep meaningful tradeoffs visible.');
  await page.getByText('Context and limits',{exact:true}).click();
- await page.getByLabel('Stop after provider work (minutes, default 12)').fill('8');
+ await page.locator('[name=maxDurationMinutes]').fill('8');
  await page.getByLabel('Required conditions (optional, one per line)').fill('Fit the plan into two hours per week for four weeks.\nCorrect the total-hours calculation.');
  await page.getByRole('button',{name:'Start collaboration'}).click();
  const deadline=Date.now()+9*60_000;let previous='';

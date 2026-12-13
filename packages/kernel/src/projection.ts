@@ -229,6 +229,9 @@ export function applyEvent(current: RunProjection, event: StoredEvent): RunProje
       next.planning!.steps.push(payload.step);
       next.workers[payload.step.role as ProviderRole].state = 'waiting_handoff';
       break;
+    case 'debate_finished':
+      next.planning!.debateStop = payload.reason;
+      break;
     case 'document_posted':
       next.planning!.documents.push(payload.document);
       resetReview(next.planning!);
@@ -241,6 +244,7 @@ export function applyEvent(current: RunProjection, event: StoredEvent): RunProje
       break;
     case 'clarification_answered':
       next.planning!.answers.push({ cardId: payload.cardId, question: payload.question, answer: payload.answer });
+      delete next.planning!.debateStop;
       resetReview(next.planning!);
       next.openings = { codex: null, claude: null }; next.barrierReleased = false;
       next.actions = next.actions.filter(a => a.id !== payload.cardId);
@@ -253,6 +257,7 @@ export function applyEvent(current: RunProjection, event: StoredEvent): RunProje
       break;
     case 'planning_finished':
       Object.assign(next.planning!, assessDocument(next.planning!, next.goal!.completionEvidence));
+      if (payload.revisionStop) next.planning!.revisionStop = payload.revisionStop;
       next.state = next.planning!.status === 'ready' ? 'completed_consensus' : 'completed_disagreement';
       next.completedAt = event.ts;
       break;

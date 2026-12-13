@@ -17,7 +17,7 @@ npm start -- --open
 
 For a manually opened browser, `npm start` prints a private single-use link. Its fragment is exchanged for an HttpOnly, SameSite=Strict session and removed from the URL. The service listens on 127.0.0.1. Starting it and browsing projects consume no model calls. Avoid launching a separate CLI instance against an open database.
 
-The service uses the installed Codex runtime and the project-local Claude Agent SDK. Runtime checks cover Codex CLI 0.177.1, its stable and experimental schemas, Claude Agent SDK 0.3.341 and its bundled CLI 2.1.341. Desktop updates can require renewed validation. See [the pin manifest](pin-manifest.json).
+The service uses the installed Codex runtime and the project-local Claude Agent SDK. Runtime checks cover Codex CLI 0.177.3, its stable and experimental schemas, Claude Agent SDK 0.3.341 and its bundled CLI 2.1.341. Desktop updates can require renewed validation. See [the pin manifest](pin-manifest.json).
 
 If the bundled runtime reports a missing Claude login, `npm run login:claude` launches the interactive subscription login. Complete that flow and choose **Retry preflight**. Unknown plans, metadata failures and usage limits have separate diagnostics.
 
@@ -25,13 +25,23 @@ If the bundled runtime reports a missing Claude login, `npm run login:claude` la
 
 1. Write your brief. Leave **Automatic** selected for a new project or an exact repeat. To follow up with different wording, open the earlier task and choose **Continue in project**. You can uncheck the option to include its last answer.
 2. To work with a local folder, choose a saved project, a project listed by Codex, or **Choose folder**. To keep two similar requests separate, select **Create a separate project** and optionally give it a name.
-3. Check model and effort choices. Claude starts on Opus 5.5 in the composer. Fable requires explicit selection. Model and effort availability is checked against the live catalogs. **Context and limits** controls files, required conditions, budget and whether to keep individual Codex stages in recent history.
-4. Click **Start collaboration**. **Live activity** shows the current provider, next step and calls used. The first pass normally takes seven calls. Select a row in **Call history** to read that response or reopen a saved native session. **Needs attention** collects tasks waiting for a decision.
+3. Check model, effort and **Review mode**. Claude starts on Opus 5.5 in the composer. Fable requires explicit selection. Model and effort availability is checked against the live catalogs. **Context and limits** controls files, required conditions, budget and whether to keep individual Codex stages in recent history.
+4. Click **Start collaboration**. **Live activity** shows the current provider, next step and calls used. Select a row in **Call history** to read that response or reopen a saved native session. **Needs attention** collects tasks waiting for a decision.
 5. Read the result, evidence, open questions and reviewer feedback. Revisit earlier revisions, copy the answer or use **Export Markdown** for a document and audit history. Searching the sidebar matches project names, folders, briefs and document titles.
 
-The first pass needs at least four calls for the author and three for the other reviewer. The default is nine calls per provider, with a combined limit of 16. A structurally invalid response gets one correction attempt if the remaining budget can cover it and finish the round. **Retry collaboration** resumes a paused task at the failed stage.
+### Review modes and shared limits
 
-Duet can revise the document once automatically. If an issue remains, **Extend budget** lets you specify a focus for one final revision and adds three calls per provider within the combined limit. Each revision needs at least three calls to write and review. If they will not fit, Duet saves the current document and offers **Keep partial result**.
+| Mode | Challenge rounds | Automatic revisions | Calls per provider | Combined calls | Provider work |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Quick | 1 | 1 | 6 | 10 | 10 minutes |
+| Standard (default) | 1 | 1 | 9 | 16 | 12 minutes |
+| Deep review | Up to 10 | Up to 10 | 30 | 60 | 120 minutes |
+
+The last three columns are the defaults when the fields are blank. Increasing a budget alone does not add rounds. Choose **Deep review** for a back-and-forth exchange. Both providers first write independent proposals, then each critiques the other’s proposal. In subsequent rounds both see the previous pair of replies. Agreement, repeated objections or a limit can end the exchange early. Codex then combines the findings and both providers check the same draft. A revision changes this combined answer and triggers two fresh reviews. Disagreement can remain in the result.
+
+The first complete pass needs seven calls (four for the author and three for the other reviewer). Each extra challenge round uses two calls. Each revision and its reviews use three. Both stages share the same budget. For example, after ten challenge rounds and the first reviewed answer, Codex has used 13 calls and Claude has used 12. At 30 calls each, up to eight full revisions fit. Clarifications, retries and corrections also consume calls. Duet reserves calls for synthesis and both reviews before adding a round. The time limit can still interrupt the work.
+
+In Standard mode, **Extend budget** lets you specify a focus for one final revision when an issue remains and enough calls are available. It adds up to three calls per provider, capped at 30 each, within the existing combined limit. **Keep partial result** saves an incomplete answer when one is available. **Retry collaboration** resumes a paused task at the failed stage.
 
 Provider agreement, required conditions and evidence are assessed separately. Two reviewers can agree on a claim that is wrong. Verify consequential claims against the source material.
 
@@ -45,7 +55,7 @@ New Codex stage threads are archived by default after each call. **Open in Codex
 
 ## Context and storage
 
-Planning providers receive the same bounded, redacted evidence packet. They have no shell, browser, MCP or filesystem tools. Choosing a project folder includes a top-level inventory and README, plus any text files you select. Explicit selections must be at most 64 KB each. Files beyond 160 KB total, oversized automatic sources and binary files are omitted with notes. Symlinks, changed selected content and credential file selections are rejected. A previous answer can add up to 64 KB. The planning service writes documents outside the selected source folder.
+Planning providers receive the same redacted evidence packet. They have no shell, browser, MCP or filesystem tools. Choosing a project folder includes a top-level inventory and README, plus any text files you select. A single selected file can use the entire 160 KB (160,000 bytes) shared file budget. Duet considers selected files in order before the automatic README, which is limited to 64 KB unless explicitly selected. Files that do not fit and binary files are omitted with notes. Symlinks, changed selected content and credential file selections are rejected. A previous answer can add up to 64 KB. The planning service writes documents outside the selected source folder.
 
 The default state directory is `~/Library/Application Support/Collaboration`. Set `COLLAB_STATE_DIR` to use isolated state and `COLLAB_PORT` to request a port. SQLite retains hash-chained events and derived views. Documents are under `documents/<run ID>/` and exports under `exports/<run ID>/`. The providers keep their own session records. Historical execution runs and optional read-only legacy task browsing remain available.
 
@@ -65,6 +75,7 @@ npm test
 npm run verify:zero-call
 npm run doctor
 npm run verify:planning-ui
+npm run verify:debate
 npm run verify:projects
 npm run verify:ui-regressions
 npm run evaluate:planning

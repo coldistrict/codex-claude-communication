@@ -2,11 +2,11 @@ import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { assessConditions, reviewsForDocument, type GoalPacket, type PlanningEvidence, type RunProjection } from '@collab/contracts';
+import { assessConditions, PLANNING_FILE_BUDGET_BYTES, reviewsForDocument, type GoalPacket, type PlanningEvidence, type RunProjection } from '@collab/contracts';
 import { redactSecrets } from '@collab/security';
 
-const FILE_LIMIT = 64_000;
-const TOTAL_FILE_LIMIT = 160_000;
+const AUTOMATIC_README_BYTES = 64_000;
+const PREVIOUS_ANSWER_BYTES = 64_000;
 
 export function assertPlanningContextPath(local: string): void {
   if (local.startsWith(`..${sep}`) || local === '..' || isAbsolute(local) ||
@@ -44,7 +44,7 @@ export function collectPlanningContext(goal: GoalPacket, previous?: RunProjectio
         ...r.objections.map(o => `${r.reviewer} (${o.severity}): ${o.issue} Suggested correction: ${o.correction}`),
       ]),
     ].join('\n');
-    if (Buffer.byteLength(content) > FILE_LIMIT) throw new Error('PROJECT_ANSWER_TOO_LARGE');
+    if (Buffer.byteLength(content) > PREVIOUS_ANSWER_BYTES) throw new Error('PROJECT_ANSWER_TOO_LARGE');
     add('Earlier answer · revision ' + doc.number + ' (unverified context)', content, 'supplied');
     notes.push('The earlier answer, requirements and review are background. Assess this task against its own brief and required conditions.');
   }
@@ -65,12 +65,13 @@ export function collectPlanningContext(goal: GoalPacket, previous?: RunProjectio
     const label = redactSecrets(local);
     const attached = attachments.get(name);
     // Validate explicit selections even if the packet has no room for their contents.
-    const bytes = stat.size <= FILE_LIMIT ? readFileSync(path) : null;
+    const fileLimit = attached ? PLANNING_FILE_BUDGET_BYTES : AUTOMATIC_README_BYTES;
+    const bytes = stat.size <= fileLimit ? readFileSync(path) : null;
     if (attached && (attached.size !== stat.size ||
       (bytes && createHash('sha256').update(bytes).digest('hex') !== attached.sha256))) {
       throw new Error(`CONTEXT_CHANGED:${label}`);
     }
-    if (!bytes || bytes.length > FILE_LIMIT || total + bytes.length > TOTAL_FILE_LIMIT) {
+    if (!bytes || bytes.length > fileLimit || total + bytes.length > PLANNING_FILE_BUDGET_BYTES) {
       notes.push(`Source omitted because it exceeds the context budget: ${label}`);
       continue;
     }

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Activity, ArrowUpRight, ChevronRight, CirclePause, Clock3, X } from "lucide-preact";
-import type { PlanningProjection, ProviderRole, RunProjection } from "@collab/contracts";
-import { Markdown, PhaseTimeline, planningStages } from "./planning-view.tsx";
+import { getPlanningLimits, type PlanningProjection, type ProviderRole, type RunProjection } from "@collab/contracts";
+import { Markdown, PhaseTimeline, challengeLabel, planningStages } from "./planning-view.tsx";
 import { ProviderMark, PROVIDER_NAME, humanize } from "./ui.tsx";
 
 type Step = PlanningProjection["steps"][number];
@@ -13,6 +13,13 @@ export const phases: Record<string, string> = {
   review: "Final review",
   revision: "Revision",
 };
+
+function callLabel(run: RunProjection, step: Step) {
+  if (step.phase === "cross_review") return challengeLabel(run, step.key);
+  const label = phases[step.phase] || (step.output as { title: string }).title;
+  const revision = step.key.match(/(?:document|review):(\d+)/)?.[1];
+  return revision && run.planning!.documents.length > 1 ? `${label} · v${revision}` : label;
+}
 
 // A retry has the same logical key as its failed attempt. Pair events in
 // recorded order so each row opens its own model session and duration.
@@ -75,11 +82,13 @@ function Timer({ start }: { start: string }) {
 
 function Contribution({
   step,
+  label,
   identity,
   close,
   open,
 }: {
   step: Step;
+  label: string;
   identity?: Step | undefined;
   close: () => void;
   open: (step: Step) => Promise<string>;
@@ -114,7 +123,7 @@ function Contribution({
           <div>
             <p class="contributor">
               <ProviderMark role={step.role} />
-              {PROVIDER_NAME[step.role]} · {phases[step.phase] || "Attempt"}
+              {PROVIDER_NAME[step.role]} · {label}
             </p>
             <h2 id="contribution-title">{output.title || humanize(output.verdict || "Review")}</h2>
           </div>
@@ -177,11 +186,14 @@ export function ActivityRail({
   const p = run.planning!;
   const [choice, setChoice] = useState<string | null>(null);
   const { stages, now } = planningStages(run);
-  const active = stages.flatMap((stage) => stage.items).find((item) => item.status === "active")?.role;
+  const activeStage = stages.find(stage => stage.status === "active");
+  const active = activeStage?.items.find(item => item.status === "active")?.role;
   const next = stages
     .flatMap((stage) => stage.items.map((item) => ({ ...item, stage })))
     .find((item) => item.status === "pending");
+  const decidingRound = run.goal?.planningProfile === "deep" && next?.stage.key === "synthesis" && !p.debateStop;
   const calls = roles.reduce((s, role) => s + run.budgets.provider[role].consumed, 0);
+  const combined = run.goal?.usefulWorkBudget.combined ?? getPlanningLimits(run.goal?.planningProfile).maxCalls;
   const usage = p.steps.filter((s) => s.phase === "usage");
   const elapsed = usage.reduce((s, entry) => s + entry.durationMs, 0);
   const entries = callHistory(p.steps);
@@ -226,9 +238,9 @@ export function ActivityRail({
                 ? "Waiting for updates"
                 : paused
                   ? "Waiting for you"
-                  : now || "Checking both subscriptions"}
+                  : now || (calls ? "Preparing the next step" : "Checking both subscriptions")}
             </strong>
-            {working && next && (
+            {working && next && !decidingRound && (
               <small>
                 Next · {PROVIDER_NAME[next.role]} · {next.stage.label}
               </small>
@@ -269,13 +281,13 @@ export function ActivityRail({
         </div>
         <div class="log-heading">
           <h3>Call history</h3>
-          <span>{calls} total</span>
+          <span>{calls} of {combined} combined</span>
         </div>
         <ol class="call-log">
           {working && active && (
             <li class="running">
               <ProviderMark role={active} size="sm" />
-              <strong>{phases[run.workers[active].activity ?? ""] ?? "Working"}</strong>
+              <strong>{activeStage?.label ?? "Working"}</strong>
               <span class="spinner" />
             </li>
           )}
@@ -283,17 +295,12 @@ export function ActivityRail({
             <li class="repair-note">Interrupted work · no response recorded</li>
           )}
           {entries.map(({ step, time }) => {
-            const label = phases[step.phase] || (step.output as { title: string }).title;
-            const revision = step.key.match(/(?:document|review):(\d+)/)?.[1];
             return (
               <li key={step.key}>
                 <button type="button" onClick={() => setChoice(step.key)}>
                   <ProviderMark role={step.role} size="sm" />
                   <span>
-                    <strong>
-                      {label}
-                      {revision && p.documents.length > 1 ? " · v" + revision : ""}
-                    </strong>
+                    <strong>{callLabel(run, step)}</strong>
                     <small>
                       {PROVIDER_NAME[step.role]}
                       {time ? " · " + seconds(time) : ""}
@@ -318,6 +325,7 @@ export function ActivityRail({
       {current && (
         <Contribution
           step={current.step}
+          label={callLabel(run, current.step)}
           identity={current.identity}
           close={() => setChoice(null)}
           open={open}
