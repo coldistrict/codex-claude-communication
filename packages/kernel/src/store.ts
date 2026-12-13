@@ -2,6 +2,8 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
+  getPlanningLimits,
+  reviewsForDocument,
   PROVIDER_ROLES,
   TERMINAL_RUN_STATES,
   type AppendCommand,
@@ -14,7 +16,7 @@ import {
 import { canonicalJson, digest, newId, sha256 } from "./canonical.ts";
 import { KernelError } from "./errors.ts";
 import { replay } from "./projection.ts";
-import { validateDocument, validateReview, validateRevisionContent } from './documents.ts';
+import { draftPredatesAnswer, validateDocument, validateReview, validateRevisionContent } from './documents.ts';
 import type { UsageRecord } from "./overhead.ts";
 
 const GENESIS_HASH = "0".repeat(64);
@@ -43,7 +45,7 @@ const USER_ONLY = new Set([
   "cancelled",
 ]);
 const COORDINATOR_ONLY = new Set([
-  'planning_context', 'planning_finished',
+  'planning_context', 'debate_finished', 'planning_finished',
   "worker_started",
   "barrier_released",
   "work_claimed",
@@ -538,6 +540,7 @@ export class EventStore {
         ...(goal.keepStageThreads !== undefined ? { keepStageThreads: goal.keepStageThreads } : {}),
         ...(goal.continuation ? { continuation: goal.continuation } : {}),
         ...(goal.planningModels ? { planningModels: goal.planningModels } : {}),
+        ...(goal.planningProfile !== undefined ? { planningProfile: goal.planningProfile } : {}),
         workspace: goal.workspace,
         constraints: goal.constraints,
         ...(goal.attachments ? { attachments: goal.attachments } : {}),
@@ -575,8 +578,11 @@ export class EventStore {
       if (payload.chargeBudget) {
         const providerBudget = projection.budgets.provider[payload.role as ProviderRole];
         const issueBudget = payload.issueId ? projection.budgets.issues[payload.issueId] : undefined;
+        const goal = projection.goal!;
+        const combined = goal.usefulWorkBudget.combined ?? getPlanningLimits(goal.planningProfile).maxCalls;
         if (
           providerBudget.consumed >= providerBudget.limit ||
+          (projection.planning && projection.budgets.provider.codex.consumed + projection.budgets.provider.claude.consumed >= combined) ||
           (issueBudget && issueBudget.consumed >= issueBudget.limit)
         ) {
           throw new KernelError("BUDGET_EXHAUSTED", "Useful-work burst budget is exhausted", {
@@ -637,20 +643,47 @@ export class EventStore {
         }
       }
     }
-    if (['planning_context','planning_step','document_posted','document_reviewed','planning_finished','clarification_answered','planning_extension'].includes(command.type)) {
+    if (['planning_context','planning_step','debate_finished','document_posted','document_reviewed','planning_finished','clarification_answered','planning_extension'].includes(command.type)) {
       if (!projection.planning) throw new Error('PLANNING_RUN_REQUIRED');
       const p = projection.planning;
       const payload = command.payload as any;
+      const profile = projection.goal!.planningProfile ?? 'standard';
+      const limits = getPlanningLimits(profile);
+      if (command.type === 'debate_finished') {
+        const turns = p.steps.filter(s => s.phase === 'cross_review');
+        const hasPair = turns.some(s => s.key === `${p.answers.length}|cross:claude`);
+        const prior = turns.filter(s => s.role === 'codex' && !s.key.startsWith(`${p.answers.length}|`)).length;
+        if (profile !== 'deep' || !projection.barrierReleased || p.debateStop ||
+            (!hasPair && prior < limits.maxRounds) || typeof payload.reason !== 'string' || !payload.reason.trim()) {
+          throw new Error('DEBATE_SEQUENCE_INVALID');
+        }
+      }
+      if (command.type === 'planning_step' && payload.step?.phase === 'cross_review' && profile === 'deep') {
+        const turns = p.steps.filter(s => s.phase === 'cross_review');
+        const round = turns.filter(s => s.role === 'claude' && s.key.startsWith(`${p.answers.length}|`)).length + 1;
+        const key = `${p.answers.length}|cross:${command.actor}${round > 1 ? ':' + round : ''}`;
+        const previous = turns.at(-1);
+        if (p.debateStop || payload.step.key !== key ||
+            (command.actor === 'codex' && turns.filter(s => s.role === 'codex').length >= limits.maxRounds) ||
+            (command.actor === 'claude' && previous?.key !== key.replace('claude', 'codex'))) {
+          throw new Error('DEBATE_SEQUENCE_INVALID');
+        }
+      }
       if (command.type === 'planning_context' && p.context.length) throw new Error('PLANNING_CONTEXT_IMMUTABLE');
       if (command.type === 'planning_step' && ['cross_review','synthesis','review','revision'].includes(payload.step?.phase) && !projection.barrierReleased) throw new Error('BARRIER_CLOSED');
       if (command.type === 'document_posted') {
         const doc = payload.document;
         validateDocument(doc, projection.goal!.completionEvidence, p.context.map(e => e.id));
-        if (!projection.barrierReleased || doc.author !== command.actor || doc.number !== p.documents.length + 1 || doc.number > (p.extensionFocus ? 3 : 2)) throw new Error('DOCUMENT_SEQUENCE_INVALID');
+        const documentLimit = 1 + limits.maxRevisions + (profile === 'standard' && p.extensionFocus ? 1 : 0);
+        const previous = p.documents.at(-1);
+        const missingReviews = previous && !draftPredatesAnswer(p) && reviewsForDocument(p, previous).length < 2;
+        if (!projection.barrierReleased || doc.author !== command.actor || doc.number !== p.documents.length + 1 ||
+            doc.number > documentLimit || (profile === 'deep' && (!p.debateStop || missingReviews))) throw new Error('DOCUMENT_SEQUENCE_INVALID');
         validateRevisionContent(p, doc);
       }
       if (command.type === 'document_reviewed') {
         const doc = p.documents.at(-1);
+        if (profile === 'deep' && (!p.debateStop || draftPredatesAnswer(p))) throw new Error('REVIEW_CONTEXT_MISMATCH');
         if (!doc || payload.review.reviewer !== command.actor || p.reviews.some(r => r.reviewer === command.actor && r.revision === doc.revision && (r.contextVersion ?? 0) === p.answers.length)) throw new Error('REVIEW_SEQUENCE_INVALID');
         if ((payload.review.contextVersion ?? 0) !== p.answers.length) throw new Error('REVIEW_CONTEXT_MISMATCH');
         validateReview(payload.review, doc, projection.goal!.completionEvidence, p.context.map(e => e.id));
@@ -658,7 +691,7 @@ export class EventStore {
       if (command.type === 'planning_step' && (payload.step.role !== command.actor || p.steps.some(s => s.key === payload.step.key))) throw new Error('PLANNING_STEP_INVALID');
       if (command.type === 'planning_finished' && !p.documents.at(-1)?.body.trim()) throw new Error('DOCUMENT_REQUIRED');
       if (command.type === 'clarification_answered' && (!payload.answer?.trim() || !projection.actions.some(a => a.id === payload.cardId && a.kind === 'needs_input'))) throw new Error('CLARIFICATION_ANSWER_REQUIRED');
-      if (command.type === 'planning_extension' && (p.extensionFocus || !payload.focus?.trim() || !projection.actions.some(a => a.id === payload.cardId && a.kind === 'disagreement'))) throw new Error('PLANNING_EXTENSION_INVALID');
+      if (command.type === 'planning_extension' && (profile !== 'standard' || p.extensionFocus || !payload.focus?.trim() || !projection.actions.some(a => a.id === payload.cardId && a.kind === 'disagreement'))) throw new Error('PLANNING_EXTENSION_INVALID');
     }
     if (
       command.type === "budget_extended" ||
@@ -667,6 +700,12 @@ export class EventStore {
       const payload = command.payload as any;
       if (!Number.isSafeInteger(payload.units) || payload.units <= 0) {
         throw new KernelError("INVALID_EVENT", "Budget extension units must be a positive integer");
+      }
+      if (projection.planning && command.type === 'budget_extended' &&
+          ((projection.goal!.planningProfile ?? 'standard') !== 'standard' || !projection.planning.extensionFocus ||
+          !PROVIDER_ROLES.includes(payload.role) ||
+          projection.budgets.provider[payload.role as ProviderRole].limit + payload.units > getPlanningLimits('deep').perProvider)) {
+        throw new Error('PLANNING_EXTENSION_INVALID');
       }
     }
   }

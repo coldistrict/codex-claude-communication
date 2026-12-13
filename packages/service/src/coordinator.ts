@@ -3,11 +3,16 @@ import { readFileSync, realpathSync, statSync, mkdirSync } from "node:fs";
 import { dirname, join, extname, isAbsolute, relative, resolve } from "node:path";
 import {
   DEFAULT_ADVISOR_CONFIG,
+  getPlanningLimits,
+  MIN_COMBINED_PLANNING_CALLS,
   MIN_PLANNING_CALLS_PER_PROVIDER,
+  PLANNING_FILE_BUDGET_BYTES,
+  PLANNING_PROFILES,
   type AdvisorConfig,
   type AppendCommand,
   type GoalPacket,
   type PlanningModels,
+  type PlanningProfile,
   type ProviderRole,
   type PublicPacket,
 } from "@collab/contracts";
@@ -44,13 +49,14 @@ import { planningProject, verifyProjectFolder, type ProjectRequest } from "./pla
 export interface CreateRunInput extends ProjectRequest {
   workflow?: 'planning' | 'execution';
   planningModels?: PlanningModels;
+  planningProfile?: PlanningProfile;
   keepStageThreads?: boolean;
   goal: string;
   workspace?: string;
   constraints?: string[];
   completionEvidence?: string[];
   mode?: "fake" | "preflight_only" | "real";
-  budgets?: { perMaterialChallenge?: number; perProvider?: number };
+  budgets?: { perMaterialChallenge?: number; perProvider?: number; combined?: number };
   attachmentPaths?: string[];
   readableRoots?: string[];
   permissionPreset?: "auto" | "default" | "read_only";
@@ -139,9 +145,34 @@ export class Coordinator {
         planningModels[role as ProviderRole] = { model: selection.model, effort: selection.effort };
       }
     }
-    for (const value of [input.budgets?.perProvider, input.budgets?.perMaterialChallenge]) if (value !== undefined && (!Number.isSafeInteger(value) || value < 1 || value > 200)) throw new Error('INVALID_WORK_BUDGET');
-    if (workflow === "planning" && input.budgets?.perProvider !== undefined &&
-        input.budgets.perProvider < MIN_PLANNING_CALLS_PER_PROVIDER) throw new Error("PLANNING_BUDGET_TOO_SMALL");
+    // Validate before creating a managed workspace. Never let an unknown profile
+    // silently select a larger budget or add debate rounds to an execution task.
+    if (input.planningProfile !== undefined && (workflow !== 'planning' ||
+        typeof input.planningProfile !== 'string' || !Object.hasOwn(PLANNING_PROFILES, input.planningProfile))) {
+      throw new Error('INVALID_PLANNING_PROFILE');
+    }
+    const planningProfile = workflow === 'planning' ? input.planningProfile ?? 'standard' : undefined;
+    const limits = planningProfile && getPlanningLimits(planningProfile);
+    const maximum = PLANNING_PROFILES.deep;
+    if (input.budgets !== undefined && (!input.budgets || typeof input.budgets !== 'object' || Array.isArray(input.budgets))) {
+      throw new Error('INVALID_WORK_BUDGET');
+    }
+    const { perProvider, combined, perMaterialChallenge } = input.budgets ?? {};
+    for (const [value, cap] of [
+      [perProvider, limits ? maximum.perProvider : 200],
+      [combined, limits ? maximum.maxCalls : 0],
+      [perMaterialChallenge, 200],
+    ] as const) {
+      if (value !== undefined && (!Number.isSafeInteger(value) || value < 1 || value > cap)) throw new Error('INVALID_WORK_BUDGET');
+    }
+    if (limits && ((perProvider ?? limits.perProvider) < MIN_PLANNING_CALLS_PER_PROVIDER ||
+        (combined ?? limits.maxCalls) < MIN_COMBINED_PLANNING_CALLS)) throw new Error('PLANNING_BUDGET_TOO_SMALL');
+    const duration = input.stopConditions?.maxDurationMinutes;
+    const maxDurationMinutes = limits ? duration ?? limits.maxDurationMinutes : duration == null ? null : Number(duration);
+    if (maxDurationMinutes !== null && (!Number.isFinite(maxDurationMinutes) ||
+        maxDurationMinutes < 0.001 || maxDurationMinutes > (limits ? maximum.maxDurationMinutes : 1_440))) {
+      throw new Error("INVALID_MAX_DURATION_MINUTES");
+    }
     const runId = `run_${randomUUID()}`;
     if (workflow === 'planning' && input.advisor?.enabled) throw new Error('ADVISER_OUTSIDE_PLANNING_PATH');
     if (input.workspace !== undefined && typeof input.workspace !== "string") throw new Error("WORKSPACE_MUST_BE_ABSOLUTE");
@@ -165,19 +196,6 @@ export class Coordinator {
     const resourceMode = input.resourceMode ?? "automatic";
     if (!["automatic", "serialized"].includes(resourceMode)) {
       throw new Error("INVALID_RESOURCE_MODE");
-    }
-    const maxDurationMinutes =
-      input.stopConditions?.maxDurationMinutes === undefined ||
-      input.stopConditions.maxDurationMinutes === null
-        ? null
-        : Number(input.stopConditions.maxDurationMinutes);
-    if (
-      maxDurationMinutes !== null &&
-      (!Number.isFinite(maxDurationMinutes) ||
-        maxDurationMinutes < 0.001 ||
-        maxDurationMinutes > 1_440)
-    ) {
-      throw new Error("INVALID_MAX_DURATION_MINUTES");
     }
     const readableRootInputs = input.readableRoots ?? [];
     if (!Array.isArray(readableRootInputs) || readableRootInputs.length > 16) {
@@ -239,7 +257,7 @@ export class Coordinator {
       if (project) assertPlanningContextPath(local);
       const stat = statSync(path);
       if (!stat.isFile()) throw new Error("ATTACHMENT_NOT_FILE");
-      if (project && stat.size > 64_000) throw new Error("ATTACHMENT_TOO_LARGE");
+      if (project && stat.size > PLANNING_FILE_BUDGET_BYTES) throw new Error("ATTACHMENT_TOO_LARGE");
       return {
         path: local,
         sha256: createHash("sha256").update(readFileSync(path)).digest("hex"),
@@ -251,6 +269,7 @@ export class Coordinator {
       workflow,
       ...(project ?? { projectContext: null }),
       ...(planningModels ? { planningModels } : {}),
+      ...(planningProfile ? { planningProfile } : {}),
       ...(project && input.keepStageThreads === true ? {keepStageThreads: true} : {}),
       goal: redactSecrets(input.goal.trim()),
       workspace,
@@ -271,8 +290,9 @@ export class Coordinator {
         redactSecrets(evidence),
       ),
       usefulWorkBudget: {
-        perMaterialChallenge: input.budgets?.perMaterialChallenge ?? 4,
-        perProvider: input.budgets?.perProvider ?? (workflow === "planning" ? 9 : 24),
+        perMaterialChallenge: perMaterialChallenge ?? 4,
+        perProvider: perProvider ?? limits?.perProvider ?? 24,
+        ...(limits ? { combined: combined ?? limits.maxCalls } : {}),
       },
     };
     const goalPacket: GoalPacket = {
@@ -363,7 +383,10 @@ export class Coordinator {
       if (label === 'Answer') this.append({ runId, actor: 'user', type: 'clarification_answered', idempotencyKey: `answer:${cardId}`, payload: { cardId, question: card.body, answer: suppliedDetails } });
       else if (label === 'Extend budget') {
         this.append({ runId, actor: 'user', type: 'planning_extension', idempotencyKey: `extend:${cardId}`, payload: { cardId, focus: suppliedDetails } });
-        for (const role of ['codex','claude'] as const) this.append({ runId, actor: 'user', type: 'budget_extended', idempotencyKey: `planning-budget:${cardId}:${role}`, payload: { role, units: PLANNING_EXTENSION_CALLS, cardId } });
+        for (const role of ['codex','claude'] as const) {
+          const units = Math.min(PLANNING_EXTENSION_CALLS, PLANNING_PROFILES.deep.perProvider - projection.budgets.provider[role].limit);
+          if (units > 0) this.append({ runId, actor: 'user', type: 'budget_extended', idempotencyKey: `planning-budget:${cardId}:${role}`, payload: { role, units, cardId } });
+        }
       } else if (label === 'Keep partial result') { this.planner().finish(runId); return; }
       else if (label === 'Retry collaboration') this.append({ runId, actor: 'user', type: 'human_override', idempotencyKey: `retry:${cardId}`, payload: { cardId, decision: 'retry_collaboration' } });
       else throw new Error(`ACTION_NOT_SUPPORTED:${label}`);

@@ -9,7 +9,7 @@ fi
 if [[ ! -x node_modules/.bin/tsx ]]; then
   npm ci
 fi
-if [[ ! -s packages/ui/dist/index.html ]] || [[ -n "$(find packages/ui/src packages/ui/index.html packages/ui/vite.config.ts package-lock.json -newer packages/ui/dist/index.html -print -quit)" ]]; then
+if [[ ! -s packages/ui/dist/index.html ]] || [[ -n "$(find packages/ui/src packages/contracts/src packages/ui/index.html packages/ui/vite.config.ts package-lock.json -newer packages/ui/dist/index.html -print -quit)" ]]; then
   npm run build
 fi
 exec node --import tsx packages/service/src/cli.ts --open

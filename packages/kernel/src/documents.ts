@@ -10,6 +10,15 @@ export function documentDigest(document: PlanningDocument): string {
   return digest({ title, body, assumptions, nextSteps, claims, conditions, dispositions, changes, unresolved });
 }
 
+/** A deep review must synthesize the fresh debate after a clarification.
+ * Document numbers are unique within a run, including across clarifications. */
+export function draftPredatesAnswer(planning: PlanningProjection): boolean {
+  const previous = planning.documents.at(-1);
+  if (!previous || !planning.answers.length) return false;
+  const key = `${planning.answers.length}|document:${previous.number}`;
+  return !planning.steps.some(s => s.key === key || s.key === key + ':retry');
+}
+
 /** Check a candidate against the same review context the author received. */
 export function validateRevisionContent(planning: PlanningProjection, doc: PlanningDocument): void {
   const previous = planning.documents.at(-1);
@@ -18,7 +27,8 @@ export function validateRevisionContent(planning: PlanningProjection, doc: Plann
     throw new Error('DOCUMENT_REVISION_UNCHANGED');
   }
   const context = planning.answers.length;
-  const objections = previous
+  const useReviews = previous && !(planning.debateStop && draftPredatesAnswer(planning));
+  const objections = useReviews
     ? planning.reviews
         .filter(r => r.revision === previous.revision && (r.contextVersion ?? 0) === context)
         .flatMap(r => r.objections)
@@ -26,7 +36,7 @@ export function validateRevisionContent(planning: PlanningProjection, doc: Plann
         .filter(s => s.phase === 'cross_review' && s.key.startsWith(`${context}|`))
         .flatMap(s => (s.output as { objections?: PlanningObjection[] }).objections ?? []);
   if (objections.some(o => o.severity === 'material' && !doc.dispositions.some(d => d.objectionId === o.id))) {
-    throw new Error(previous ? 'DOCUMENT_DROPPED_OBJECTION' : 'DOCUMENT_DROPPED_CROSS_REVIEW');
+    throw new Error(useReviews ? 'DOCUMENT_DROPPED_OBJECTION' : 'DOCUMENT_DROPPED_CROSS_REVIEW');
   }
 }
 
@@ -82,5 +92,14 @@ export function documentMarkdown(planning: PlanningProjection, required?: string
   const reviews = reviewsForDocument(planning, doc);
   const conditions = assessConditions(required ?? doc.conditions.map(c => c.condition), doc, reviews, finished);
   const list = (items: string[]) => items.length ? items.map(s => `- ${s}`).join('\n') : 'None recorded.';
-  return `# ${doc.title}\n\n${doc.body}\n\n## Next steps\n\n${list(doc.nextSteps)}\n\n## Assumptions\n\n${list(doc.assumptions)}\n\n## Review changes\n\n${list(doc.changes)}\n\n## Open questions and disagreements\n\n${list([...new Set([...doc.unresolved, ...planning.issues])])}\n\n## Required conditions\n\n${list(conditions.map(c => `${c.condition}: ${c.status} — ${c.reason}`))}\n\n## Claims and evidence\n\n${list(doc.claims.map(c => `${c.text} (${c.status}; ${c.evidenceIds.join(', ') || 'no supporting reference'})`))}\n\n${list(planning.context.map(e => `[${e.id}] ${e.source} (${e.status}, SHA-256 ${e.sha256})`))}\n\n## Reviewer verdicts\n\n${list(reviews.map(r => `${r.reviewer}: ${r.verdict} — ${r.rationale}`))}\n\nRevision ${doc.number}: ${doc.revision}\n\nAgreement: ${planning.agreement}. Fulfillment: ${planning.fulfillment}. Evidence: ${planning.evidenceStatus}. These are model judgments against supplied context, not independent fact verification.\n`;
+  const stops = [planning.debateStop, planning.revisionStop].filter((s): s is string => !!s);
+  const feedback = reviews.flatMap(r => r.objections.filter(o => o.severity === 'material')
+    .map(o => `${r.reviewer} — ${o.issue} Suggested correction — ${o.correction}`));
+  const process = [
+    ...(stops.length ? ['## Review process', list(stops)] : []),
+    ...(feedback.length ? ['## Outstanding reviewer requests', list(feedback)] : []),
+    ...(planning.debateStop && doc.dispositions.length ? ['## Responses to objections',
+      list(doc.dispositions.map(d => `${d.objectionId} — ${d.disposition} — ${d.reason}`))] : []),
+  ];
+  return `# ${doc.title}\n\n${doc.body}\n\n## Next steps\n\n${list(doc.nextSteps)}\n\n## Assumptions\n\n${list(doc.assumptions)}\n\n## Review changes\n\n${list(doc.changes)}\n\n## Open questions and disagreements\n\n${list([...new Set([...doc.unresolved, ...planning.issues])])}\n\n## Required conditions\n\n${list(conditions.map(c => `${c.condition}: ${c.status} — ${c.reason}`))}\n\n## Claims and evidence\n\n${list(doc.claims.map(c => `${c.text} (${c.status}; ${c.evidenceIds.join(', ') || 'no supporting reference'})`))}\n\n${list(planning.context.map(e => `[${e.id}] ${e.source} (${e.status}, SHA-256 ${e.sha256})`))}\n\n## Reviewer verdicts\n\n${list(reviews.map(r => `${r.reviewer}: ${r.verdict} — ${r.rationale}`))}\n\nRevision ${doc.number}: ${doc.revision}\n\nAgreement: ${planning.agreement}. Fulfillment: ${planning.fulfillment}. Evidence: ${planning.evidenceStatus}. These are model judgments against supplied context, not independent fact verification.\n${process.length ? `\n${process.join('\n\n')}\n` : ''}`;
 }

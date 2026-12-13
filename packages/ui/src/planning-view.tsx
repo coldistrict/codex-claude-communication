@@ -1,5 +1,5 @@
 import { Copy, Check, FileText } from "lucide-preact";
-import { assessConditions, reviewsForDocument, type PlanningReview, type ProviderRole, type RunProjection } from "@collab/contracts";
+import { assessConditions, getPlanningLimits, reviewsForDocument, type PlanningReview, type ProviderRole, type RunProjection } from "@collab/contracts";
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
 import { Icon, PROVIDER_NAME, ProviderMark, formatClock, humanize } from "./ui.tsx";
@@ -115,6 +115,23 @@ export interface Stage {
 
 const ROLES: ProviderRole[] = ["codex", "claude"];
 
+function challengeRound(key: string) {
+  return Number(key.match(/(?:^|\|)cross:(?:codex|claude):(\d+)$/)?.[1] ?? 1);
+}
+
+// A clarification restarts the local round keys. As in the runner, each
+// earlier Codex reply counts as a round started, even if Claude was interrupted.
+function priorRounds(run: RunProjection, context: number) {
+  return run.planning!.steps.filter(s =>
+    s.phase === "cross_review" && s.role === "codex" && Number(s.key.split("|")[0]) < context,
+  ).length;
+}
+
+export function challengeLabel(run: RunProjection, key: string) {
+  if (run.goal?.planningProfile !== "deep") return "Cross-review";
+  return `Challenge round ${priorRounds(run, Number(key.split("|")[0])) + challengeRound(key)}`;
+}
+
 /**
  * A clarification restarts drafts and reviews, but a posted document is
  * reused for the new reviews. At most one item is "active":
@@ -168,11 +185,25 @@ export function planningStages(run: RunProjection): { stages: Stage[]; now: stri
     "Independent proposals",
     ROLES.map((r) => item(r, `proposal:${r}`, "proposal", "is writing an independent proposal")),
   );
-  push(
-    "cross",
-    "Cross-review",
-    ROLES.map((r) => item(r, `cross:${r}`, "cross_review", "is reviewing the peer proposal")),
+  const activity = current && run.workers[current].activity;
+  const activeRound = Number(activity?.match(/^cross_review:(\d+)$/)?.[1] ?? 1);
+  const deep = run.goal?.planningProfile === "deep";
+  const previous = deep ? priorRounds(run, p.answers.length) : 0;
+  const rounds = Math.min(
+    getPlanningLimits(run.goal?.planningProfile).maxRounds - previous,
+    Math.max(activeRound, ...Array.from(done, challengeRound)),
   );
+  for (let round = 1; round <= rounds; round++) {
+    const suffix = round > 1 ? `:${round}` : "";
+    const label = deep ? `Challenge round ${previous + round}` : "Cross-review";
+    const description = round > 1 ? "is answering objections" : "is reviewing the peer proposal";
+    push(
+      `cross${suffix}`,
+      label,
+      ROLES.map((r) => item(r, `cross:${r}${suffix}`, `cross_review${suffix}`,
+        deep ? `${description} in ${label.toLowerCase()}` : description)),
+    );
+  }
   const documents = p.documents;
   const author =
     documents[0]?.author ?? ROLES.find((r) => run.workers[r].activity === "synthesis") ?? "codex";
@@ -181,22 +212,22 @@ export function planningStages(run: RunProjection): { stages: Stage[]; now: stri
   for (let n = 1; n <= count; n++) {
     if (n > 1) {
       const revisor = documents[n - 1]?.author ?? author;
-      push(`revision:${n}`, `Revision ${n}`, [
-        item(revisor, `document:${n}`, "revision", `is revising the document (revision ${n})`),
+      push(`revision:${n}`, `Revision · v${n}`, [
+        item(revisor, `document:${n}`, "revision", `is preparing version ${n}`),
       ]);
     }
     push(
       `review:${n}`,
-      count > 1 ? `Review ${n}` : "Review",
-      ROLES.map((r) => item(r, `review:${n}:${r}`, "review", `is reviewing revision ${n}`)),
+      count > 1 ? `Review · v${n}` : "Review",
+      ROLES.map((r) => item(r, `review:${n}:${r}`, "review", `is reviewing version ${n}`)),
     );
   }
   if (!activeAssigned && current && run.workers[current].activity === "revision" && documents.length) {
     const n = documents.length + 1;
     activeAssigned = true;
-    now = `${PROVIDER_NAME[current]} is revising the document (revision ${n})`;
-    push(`revision:${n}`, `Revision ${n}`, [{ role: current, status: "active" }]);
-    push(`review:${n}`, `Review ${n}`, ROLES.map((r) => ({ role: r, status: "pending" as const })));
+    now = `${PROVIDER_NAME[current]} is preparing version ${n}`;
+    push(`revision:${n}`, `Revision · v${n}`, [{ role: current, status: "active" }]);
+    push(`review:${n}`, `Review · v${n}`, ROLES.map((r) => ({ role: r, status: "pending" as const })));
   }
   if (!now && !paused && current) {
     now = `${PROVIDER_NAME[current]} is ${humanize(run.workers[current].activity ?? "working")}`;
@@ -254,7 +285,7 @@ export function PhaseTimeline({ run }: { run: RunProjection }) {
       <summary>
         <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 14 })}</span>
         <span>Workflow history</span>
-        <small>{stages.filter((stage) => stage.status === "done").length} of {stages.length} stages completed · {run.planning!.documents.length} document {run.planning!.documents.length === 1 ? "revision" : "revisions"}</small>
+        <small>{stages.filter((stage) => stage.status === "done").length} of {stages.length} stages completed · {run.planning!.documents.length} document {run.planning!.documents.length === 1 ? "version" : "versions"}</small>
       </summary>
       {timeline}
     </details>
@@ -339,15 +370,23 @@ export function PlanningView({ run, onExport, connected }: { connected: boolean;
   const [copy, setCopy] = useState("");
   const [revisionNumber, setRevisionNumber] = useState<number | null>(null);
   const current = p.documents.at(-1);
-  const { stages } = planningStages(run);
+  const { stages, now } = planningStages(run);
+  const completedRounds = p.steps.filter(s => s.phase === "cross_review" && s.role === "claude").length;
+  const revisions = Math.max(0, p.documents.length - 1);
   const active = stages.find(stage => stage.status === "active");
+  const latestChallenge = stages.findLast(stage => stage.key.startsWith("cross"));
+  const progress = stages.filter(stage => !stage.key.startsWith("cross") || stage === latestChallenge);
   const activeRole = active?.items.find(item => item.status === "active")?.role;
   const stageCopy: Record<string, string> = {
     proposal: "Each provider writes a draft from your brief before seeing the other’s answer.",
     cross: "Each provider checks the other’s draft for missing details and weak assumptions.",
     synthesis: "The drafts and feedback are being combined into one document.",
   };
-  const heading = !connected ? "Waiting for updates" : !active ? "Checking readiness" : active.key === "proposal" ? "Writing independent drafts" : active.key === "cross" ? "Comparing the two drafts" : "Combining the best ideas";
+  const heading = !connected ? "Waiting for updates"
+    : !active ? "Checking readiness"
+    : active.key === "proposal" ? "Writing independent drafts"
+    : active.key === "cross" ? "Comparing the two drafts"
+    : active.key.startsWith("cross:") ? active.label : "Combining the best ideas";
   const doc = p.documents.find((d) => d.number === revisionNumber) ?? current;
   const historical = Boolean(doc && current && doc.number !== current.number);
   const reviews = doc ? reviewsForDocument(p, doc) : [];
@@ -428,6 +467,13 @@ export function PlanningView({ run, onExport, connected }: { connected: boolean;
               {fulfillmentLabel}
             </Fact>
           </div>}
+          {!historical && (p.debateStop || p.revisionStop) && (
+            <div class="review-outcome">
+              <strong>{completedRounds} challenge {completedRounds === 1 ? "round" : "rounds"} · {revisions} {revisions === 1 ? "revision" : "revisions"}</strong>
+              {p.debateStop && <p>{p.debateStop}</p>}
+              {p.revisionStop && <p>{p.revisionStop}</p>}
+            </div>
+          )}
         </header>
         {doc ? (
           <>
@@ -440,7 +486,7 @@ export function PlanningView({ run, onExport, connected }: { connected: boolean;
                 }}>
                   {p.documents.map((d) => (
                     <option value={d.number}>
-                      Revision {d.number}
+                      Version {d.number}
                       {d.number === current?.number ? " (current)" : ""}
                     </option>
                   ))}
@@ -460,7 +506,7 @@ export function PlanningView({ run, onExport, connected }: { connected: boolean;
             </div>
             {historical ? (
               <div class="revision-notice">
-                <p>Viewing revision {doc.number}. Feedback below applies to this version. Exports include the latest document and the full review history.</p>
+                <p>Viewing version {doc.number}. Feedback below applies to this version. Exports include the latest document and the full review history.</p>
                 <button type="button" class="btn btn-sm" onClick={() => setRevisionNumber(null)}>Back to latest</button>
               </div>
             ) : null}
@@ -517,14 +563,16 @@ export function PlanningView({ run, onExport, connected }: { connected: boolean;
               </p>
             ) : (
               <>
-                <p>{active ? stageCopy[active.key] : "Both subscriptions and the project folder are checked before work begins."}</p>
+                <p>{!active ? "Waiting for the next step."
+                  : active.key.startsWith("cross:") ? "Both models respond to objections from the previous round."
+                  : stageCopy[active.key]}</p>
                 <div class="phase-progress" aria-label="Plan progress">
-                  {stages.map(s => <div key={s.key} class={s.status}>
+                  {progress.map(s => <div key={s.key} class={s.status}>
                     <span>{s.label === "Independent proposals" ? "Drafts" : s.label === "Synthesis" ? "Combine" : s.label}</span>
                     <div>{s.items.map(entry => <i class={entry.status}/>)}</div>
                   </div>)}
                 </div>
-                {activeRole && <p class="now-line"><ProviderMark role={activeRole} size="sm"/> {planningStages(run).now}…</p>}
+                {activeRole && <p class="now-line"><ProviderMark role={activeRole} size="sm"/> {now}…</p>}
               </>
             )}
           </div>
@@ -670,7 +718,7 @@ export function PlanningView({ run, onExport, connected }: { connected: boolean;
             .map((s) => (
               <details key={s.key} class="diag">
                 <summary>
-                  <ProviderMark role={s.role} size="sm" /> {PROVIDER_NAME[s.role]}: {humanize(s.phase)}{" "}
+                  <ProviderMark role={s.role} size="sm" /> {PROVIDER_NAME[s.role]} · {s.phase === "cross_review" ? challengeLabel(run, s.key) : humanize(s.phase)}{" "}
                   <code>{s.key}</code>
                 </summary>
                 <pre>{JSON.stringify(s.output, null, 2)}</pre>

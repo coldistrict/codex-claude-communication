@@ -2,6 +2,24 @@ export const PROVIDER_ROLES = ["codex", "claude"] as const;
 // The author proposes, cross-reviews, writes the document and reviews it.
 export const MIN_PLANNING_CALLS_PER_PROVIDER = 4;
 export const DEFAULT_PLANNING_CALL_LIMIT = 16;
+export const MIN_COMBINED_PLANNING_CALLS = 7;
+// A single selected file may use the entire shared file budget.
+export const PLANNING_FILE_BUDGET_BYTES = 160_000;
+
+// Rounds count a pair of replies. Revisions count rewrites after the first
+// synthesis. The time and call budgets cover both stages, including repairs.
+export const PLANNING_PROFILES = {
+  quick:    { perProvider: 6,  maxCalls: 10, maxDurationMinutes: 10, maxRounds: 1,  maxRevisions: 1 },
+  standard: { perProvider: 9,  maxCalls: DEFAULT_PLANNING_CALL_LIMIT, maxDurationMinutes: 12, maxRounds: 1, maxRevisions: 1 },
+  deep:     { perProvider: 30, maxCalls: 60, maxDurationMinutes: 120, maxRounds: 10, maxRevisions: 10 },
+} as const;
+
+export type PlanningProfile = keyof typeof PLANNING_PROFILES;
+
+/** Older saved tasks have no profile and must retain their original limits. */
+export function getPlanningLimits(profile: PlanningProfile = 'standard') {
+  return PLANNING_PROFILES[profile];
+}
 export type ProviderRole = (typeof PROVIDER_ROLES)[number];
 export type Actor = ProviderRole | "user" | "coordinator" | "system";
 
@@ -174,6 +192,7 @@ export interface GoalPacket {
   continuation?: { runId: string; revision: string };
   /** Immutable selections for this planning run, including after restart. */
   planningModels?: PlanningModels;
+  planningProfile?: PlanningProfile;
   id: string;
   runId: string;
   goal: string;
@@ -216,6 +235,7 @@ export interface GoalPacket {
   usefulWorkBudget: {
     perMaterialChallenge: number;
     perProvider: number;
+    combined?: number;
   };
 }
 
@@ -312,6 +332,7 @@ export interface AgentModelIdentity {
 export type KernelEventType =
   | "planning_context"
   | "planning_step"
+  | "debate_finished"
   | "document_posted"
   | "document_reviewed"
   | "planning_finished"
@@ -559,6 +580,8 @@ export interface PlanningProjection {
   reviews: PlanningReview[];
   answers: Array<{ cardId: string; question: string; answer: string }>;
   extensionFocus: string | null;
+  debateStop?: string;
+  revisionStop?: string;
   status: "working" | "ready" | "partial";
   agreement: "pending" | "agreed" | "disagreed";
   fulfillment: "pending" | "met" | "unmet";
