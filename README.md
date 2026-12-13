@@ -17,7 +17,7 @@ npm start -- --open
 
 For a manually opened browser, `npm start` prints a private single-use link. Its fragment is exchanged for an HttpOnly, SameSite=Strict session and removed from the URL. The service listens on 127.0.0.1. Starting it and browsing projects consume no model calls. Avoid launching a separate CLI instance against an open database.
 
-The service uses the installed Codex runtime and the project-local Claude Agent SDK. Runtime checks cover Codex CLI 0.177.1, its stable and experimental schemas, Claude Agent SDK 0.3.341 and its bundled CLI 2.1.341. Desktop updates can require renewed validation. See [the pin manifest](pin-manifest.json).
+The service uses the installed Codex runtime and the project-local Claude Agent SDK. Runtime checks cover Codex CLI 0.177.3, its stable and experimental schemas, Claude Agent SDK 0.3.341 and its bundled CLI 2.1.341. Desktop updates can require renewed validation. See [the pin manifest](pin-manifest.json).
 
 If the bundled runtime reports a missing Claude login, `npm run login:claude` launches the interactive subscription login. Complete that flow and choose **Retry preflight**. Unknown plans, metadata failures and usage limits have separate diagnostics.
 

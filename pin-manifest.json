@@ -4,7 +4,7 @@
   "collabdSchemaVersion": 2,
   "codex": {
     "binary": "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
-    "version": "codex-cli 0.177.1",
+    "version": "codex-cli 0.177.3",
     "schemaSnapshot": "packages/adapters/test/fixtures/codex-planning-contract.json",
     "combinedSchemaSha256": "07815987d36dbce253fcbc4d09a1cc1e375c724be0ebd4a7eb42df714cd2d890",
     "combinedSchemaCanonicalSha256": "a3e50dddaa0d04e8e261e31fe2fbb1f3679e7968dd7e45202b6a1aa08acc1518",
