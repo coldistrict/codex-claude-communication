@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { Activity, ArrowUpRight, ChevronRight, CirclePause, Clock3, X } from "lucide-preact";
 import { getPlanningLimits, type PlanningProjection, type ProviderRole, type RunProjection } from "@collab/contracts";
 import { Markdown, PhaseTimeline, challengeLabel, planningStages } from "./planning-view.tsx";
-import { ProviderMark, PROVIDER_NAME, humanize } from "./ui.tsx";
+import { ProviderMark, PROVIDER_NAME, effortLabel, humanize } from "./ui.tsx";
 
 type Step = PlanningProjection["steps"][number];
 const roles: ProviderRole[] = ["codex", "claude"];
@@ -145,7 +145,7 @@ function Contribution({
         ))}
         {model && (
           <small>
-            {model.model} · {model.effort} effort
+            {model.model} · {effortLabel(model.effort)} effort
           </small>
         )}
         {identity?.session && (

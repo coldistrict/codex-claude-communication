@@ -17,6 +17,10 @@ const plan = 'Test the two-session schedule before starting.\n'.repeat(1900);
 writeFileSync(join(project, file), plan);
 let resume!: () => void;
 const roundTwo = new Promise<void>(resolve => { resume = resolve; });
+const extraHigh = {
+  codex: { model: 'gpt-6.3-astra', effort: 'xhigh' },
+  claude: { model: 'claude-fable-5-2', effort: 'xhigh' },
+};
 let disagree = false;
 const app = createCollabServer({
   stateFile: join(root, 'test.sqlite'),
@@ -43,7 +47,7 @@ const app = createCollabServer({
             result.dispositions = task.crossReviews.flatMap(({ output }: { output: PlanningReview }) =>
               output.objections.map(o => ({ objectionId: o.id, disposition: 'addressed', reason: 'Added a pilot week.' })));
           }
-          return reply;
+          return disagree ? reply : { ...reply, identity: extraHigh[input.role] };
         },
       };
     },
@@ -77,6 +81,17 @@ try {
   };
   await goal.fill('Challenge the study plan.');
   await page.getByLabel('Project or workspace', { exact: true }).fill(project);
+  const codexReasoning = page.getByLabel('Codex reasoning', { exact: true });
+  const claudeEffort = page.getByLabel('Claude effort', { exact: true });
+  for (const field of [codexReasoning, claudeEffort]) {
+    await expect(field).toHaveValue('medium');
+    await expect(field.locator('option')).toHaveText(['Medium', 'High', 'Extra High']);
+  }
+  await page.getByLabel('Codex model', { exact: true }).selectOption(extraHigh.codex.model);
+  await page.getByLabel('Claude model', { exact: true }).selectOption(extraHigh.claude.model);
+  await codexReasoning.selectOption({ label: 'Extra High' });
+  await expect(claudeEffort).toHaveValue('medium');
+  await claudeEffort.selectOption({ label: 'Extra High' });
   await settings.click();
   await files.fill(file);
   await expect(mode('Standard')).toBeChecked();
@@ -109,6 +124,7 @@ try {
   // The remaining calls persist a full-size project snapshot on each update.
   await expect(page.locator('.planning-status')).toContainText('Both approved', { timeout: 20_000 });
   const run = app.store.projection(app.store.listRunIds()[0]!);
+  assert.deepEqual(run.goal!.planningModels, extraHigh);
   assert.equal(run.goal!.planningProfile, 'deep');
   assert.equal(run.goal!.usefulWorkBudget.perProvider, 30);
   assert.equal(run.goal!.usefulWorkBudget.combined, 60);
@@ -126,6 +142,10 @@ try {
   await expect(rounds).toHaveCount(2);
   await rounds.filter({ hasText: 'Claude' }).click();
   await expect(page.getByRole('dialog')).toContainText('Claude · Challenge round 2');
+  await expect(page.getByRole('dialog')).toContainText('claude-fable-5-2 · Extra High effort');
+  await page.keyboard.press('Escape');
+  await rounds.filter({ hasText: 'Codex' }).click();
+  await expect(page.getByRole('dialog')).toContainText('gpt-6.3-astra · Extra High effort');
   await page.keyboard.press('Escape');
 
   // A hidden dialog retains an unsent review and custom limits.

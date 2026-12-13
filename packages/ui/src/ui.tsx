@@ -60,6 +60,15 @@ export function humanize(value: string): string {
   return value.replaceAll("_", " ");
 }
 
+export function effortLabel(value: string): string {
+  switch (value) {
+    case "medium": return "Medium";
+    case "high": return "High";
+    case "xhigh": return "Extra High";
+    default: return value;
+  }
+}
+
 /* ---------- icons (16px stroke icons, decorative) ---------- */
 
 type IconProps = { size?: number; class?: string };

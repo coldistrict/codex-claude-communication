@@ -6,6 +6,7 @@ import {
   getPlanningLimits,
   MIN_COMBINED_PLANNING_CALLS,
   MIN_PLANNING_CALLS_PER_PROVIDER,
+  PLANNING_EFFORTS,
   PLANNING_FILE_BUDGET_BYTES,
   PLANNING_PROFILES,
   type AdvisorConfig,
@@ -141,7 +142,9 @@ export class Coordinator {
       if (workflow !== 'planning' || !input.planningModels || typeof input.planningModels !== 'object' || Array.isArray(input.planningModels)) throw new Error('INVALID_PLANNING_MODELS');
       planningModels = {};
       for (const [role, selection] of Object.entries(input.planningModels)) {
-        if (!['codex', 'claude'].includes(role) || !selection || typeof selection.model !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._\[\]-]{0,99}$/.test(selection.model) || !['medium', 'high'].includes(selection.effort)) throw new Error('INVALID_PLANNING_MODELS');
+        if (!['codex', 'claude'].includes(role) || !selection || typeof selection.model !== 'string' ||
+            !/^[a-zA-Z0-9][a-zA-Z0-9._\[\]-]{0,99}$/.test(selection.model) ||
+            !PLANNING_EFFORTS.includes(selection.effort)) throw new Error('INVALID_PLANNING_MODELS');
         planningModels[role as ProviderRole] = { model: selection.model, effort: selection.effort };
       }
     }
