@@ -176,10 +176,13 @@ export interface BillingStatus {
   remedy?: string;
 }
 
+export const PLANNING_EFFORTS = ["medium", "high", "xhigh"] as const;
+export type PlanningEffort = typeof PLANNING_EFFORTS[number];
+
 export interface PlanningModelSelection {
   /** "default" follows the provider catalog; explicit choices never fall back. */
   model: string;
-  effort: "medium" | "high";
+  effort: PlanningEffort;
 }
 export type PlanningModels = Partial<Record<ProviderRole, PlanningModelSelection>>;
 

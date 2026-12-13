@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { ActionCard, AppendCommand, DocumentRevision, PlanningDocument, PlanningProfile, PlanningProjection, PlanningReview, PlanningModels, ProviderRole } from '@collab/contracts';
-import { getPlanningLimits, PROVIDER_ROLES, type RunProjection } from '@collab/contracts';
+import { getPlanningLimits, PROVIDER_ROLES, type PlanningEffort, type RunProjection } from '@collab/contracts';
 import { EventStore, documentDigest, documentMarkdown, draftPredatesAnswer, assessDocument, validateReview, validateDocument, validateRevisionContent } from '@collab/kernel';
 import { ClaudeAgentAdapter, CodexAppServerClient, scrubProviderEnvironment } from '@collab/adapters';
 import type { PreflightResult } from '@collab/adapters/policy';
@@ -36,7 +36,7 @@ export interface PlanningOptions {
   maxCalls?: number;
   maxRevisions?: number;
   outputWords?: number;
-  effort?: "medium" | "high";
+  effort?: PlanningEffort;
   models?: PlanningModels;
   subscriptionOnly?: boolean;
   admitWork?: () => boolean;

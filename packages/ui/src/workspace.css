@@ -89,7 +89,7 @@ button svg, .how svg, .breadcrumb svg { flex-shrink: 0; }
 .workspace-picker-row input, .project-picker select { font: 470 .78rem var(--font-sans); height: 39px; text-overflow: ellipsis; }
 .workspace-picker-row .btn { font-size: .76rem; padding: .4rem .68rem; }
 .model-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .78rem; }
-.model-field { padding: .65rem; border-radius: 11px; border: 1px solid var(--line); display: grid; grid-template-columns: 1.35fr 1fr; min-width: 0; gap: .4rem; }
+.model-field { padding: .65rem; border-radius: 11px; border: 1px solid var(--line); display: grid; grid-template-columns: minmax(0,1.35fr) minmax(6.5rem,1fr); min-width: 0; gap: .4rem; }
 .model-field > span, .contributor { display: flex; gap: .56rem; align-items: center; font-weight: 650; font-size: .83rem; }
 .model-field select { font-size: .75rem; padding: .45rem 1.7rem .45rem .52rem; border-color: transparent; background-color: var(--surface-2); box-shadow: none; text-overflow: ellipsis; }
 .model-field select:hover { border-color: var(--line-2); }

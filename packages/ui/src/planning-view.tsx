@@ -2,7 +2,7 @@ import { Copy, Check, FileText } from "lucide-preact";
 import { assessConditions, getPlanningLimits, reviewsForDocument, type PlanningReview, type ProviderRole, type RunProjection } from "@collab/contracts";
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
-import { Icon, PROVIDER_NAME, ProviderMark, formatClock, humanize } from "./ui.tsx";
+import { Icon, PROVIDER_NAME, ProviderMark, effortLabel, formatClock, humanize } from "./ui.tsx";
 
 /** Safe Markdown subset: all source text remains Preact text nodes, never innerHTML. */
 function inline(text: string) {
@@ -682,8 +682,8 @@ export function PlanningView({ run, onExport, connected }: { connected: boolean;
             const identity = p.steps.filter(s => s.role === role && s.phase === 'model_identity').at(-1)?.output as { model: string; effort: string } | undefined;
             return <p key={role}>
               <strong>{PROVIDER_NAME[role]}</strong>: {identity
-                ? <><code>{identity.model}</code> · {identity.effort} effort · confirmed by completed call</>
-                : <>{selection?.model ?? 'Provider default'} · {selection?.effort ?? 'medium'} effort · selected; no completed model call yet</>}
+                ? <><code>{identity.model}</code> · {effortLabel(identity.effort)} effort · confirmed by completed call</>
+                : <>{selection?.model ?? 'Provider default'} · {effortLabel(selection?.effort ?? 'medium')} effort · selected; no completed model call yet</>}
             </p>;
           })}
           <h3>Providers</h3>

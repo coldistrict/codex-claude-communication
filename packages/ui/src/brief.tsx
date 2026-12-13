@@ -11,10 +11,10 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-preact";
-import type { RunProjection } from "@collab/contracts";
+import { PLANNING_EFFORTS, type RunProjection } from "@collab/contracts";
 import { readWithSession } from "./session.ts";
 import { byProject, projectName } from "./projects.tsx";
-import { ProviderMark } from "./ui.tsx";
+import { effortLabel, ProviderMark } from "./ui.tsx";
 
 export function BriefHeader() {
   return (
@@ -71,6 +71,12 @@ export function Examples({ onChoose }: { onChoose: (prompt: string) => void }) {
   );
 }
 
+function EffortOptions() {
+  return <>{PLANNING_EFFORTS.map(value => (
+    <option key={value} value={value}>{effortLabel(value)}</option>
+  ))}</>;
+}
+
 export function ModelFields() {
   return (
     <div class="model-pair">
@@ -97,8 +103,7 @@ export function ModelFields() {
           ))}
         </select>
         <select name="codexEffort" aria-label="Codex reasoning">
-          <option value="medium">Medium</option>
-          <option value="high">High</option>
+          <EffortOptions />
         </select>
       </div>
       <div class="model-field">
@@ -113,8 +118,7 @@ export function ModelFields() {
           <option value="claude-fable-5-2">Fable 5.2</option>
         </select>
         <select name="claudeEffort" aria-label="Claude effort">
-          <option value="medium">Medium</option>
-          <option value="high">High</option>
+          <EffortOptions />
         </select>
       </div>
     </div>
