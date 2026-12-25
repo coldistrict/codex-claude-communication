@@ -125,7 +125,7 @@ try {
   await expect(folder).toHaveValue(project);
   await expect(files).toHaveValue("");
   await expect(page.locator("[name=includeAnswer]")).toBeChecked();
-  await expect(page.locator("[name=claudeModel]")).toHaveValue("claude-opus-5-5");
+  await expect(page.locator("[name=claudeModel]")).toHaveValue("claude-opus-5-6");
   await goal.fill("Make a checklist for the next course.");
   await page.getByRole("button", {name:"Start collaboration"}).click();
   await expect(page.locator("#run-goal-heading")).toHaveText("Make a checklist for the next course.");

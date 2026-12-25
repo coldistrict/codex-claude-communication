@@ -1,5 +1,5 @@
 import type { PlanningProjection, DocumentRevision, PlanningDocument, PlanningReview, PlanningObjection } from '@collab/contracts';
-import { assessConditions, reviewsForDocument } from '@collab/contracts';
+import { assessConditions, reviewsForDocument, effectivePlanning, councilSummary, type RunProjection } from '@collab/contracts';
 import { digest } from './canonical.ts';
 
 export function initialPlanning(): PlanningProjection {
@@ -102,4 +102,12 @@ export function documentMarkdown(planning: PlanningProjection, required?: string
       list(doc.dispositions.map(d => `${d.objectionId} — ${d.disposition} — ${d.reason}`))] : []),
   ];
   return `# ${doc.title}\n\n${doc.body}\n\n## Next steps\n\n${list(doc.nextSteps)}\n\n## Assumptions\n\n${list(doc.assumptions)}\n\n## Review changes\n\n${list(doc.changes)}\n\n## Open questions and disagreements\n\n${list([...new Set([...doc.unresolved, ...planning.issues])])}\n\n## Required conditions\n\n${list(conditions.map(c => `${c.condition}: ${c.status} — ${c.reason}`))}\n\n## Claims and evidence\n\n${list(doc.claims.map(c => `${c.text} (${c.status}; ${c.evidenceIds.join(', ') || 'no supporting reference'})`))}\n\n${list(planning.context.map(e => `[${e.id}] ${e.source} (${e.status}, SHA-256 ${e.sha256})`))}\n\n## Reviewer verdicts\n\n${list(reviews.map(r => `${r.reviewer}: ${r.verdict} — ${r.rationale}`))}\n\nRevision ${doc.number}: ${doc.revision}\n\nAgreement: ${planning.agreement}. Fulfillment: ${planning.fulfillment}. Evidence: ${planning.evidenceStatus}. These are model judgments against supplied context, not independent fact verification.\n${process.length ? `\n${process.join('\n\n')}\n` : ''}`;
+}
+
+/** The audit contains provisional candidates. The readable document never promotes one. */
+export function runMarkdown(run: RunProjection): string | undefined {
+  const planning = effectivePlanning(run);
+  if (!planning?.documents.length) return undefined;
+  const markdown = documentMarkdown(planning, run.goal?.completionEvidence, !!run.completedAt);
+  return run.council ? markdown + "\n## Council\n\n" + councilSummary(run) + "\n" : markdown;
 }

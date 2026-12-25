@@ -4,10 +4,12 @@ export type AdvisorPurpose = "advisor_observation" | "advisor_retrospective";
 
 export interface ModelAuthorization {
   id: string;
-  kind: "user_goal" | "real_canary" | "advisor_observation";
+  kind: "council" | "user_goal" | "real_canary" | "advisor_observation";
   runId: string;
   providers: ProviderRole[];
   recordedAt: string;
+  /** Process-local lifetime of the committed Council claim. Never serialized. */
+  council?: { signal: AbortSignal; deadline: number };
   /**
    * advisor_observation only: the exact durable ready-work claim, trigger
    * event, and purpose this one-use authorization is bound to.
@@ -33,7 +35,7 @@ export class ModelStartGuard {
   private _attempts = 0;
   private _started = 0;
   private _forbiddenBillingMethods = 0;
-  private readonly consumedAdvisorAuthorizations = new Set<string>();
+  private readonly consumedAuthorizations = new Set<string>();
 
   get attempts(): number {
     return this._attempts;
@@ -63,6 +65,14 @@ export class ModelStartGuard {
         `MODEL_START_BLOCKED: no recorded ${provider} authorization for run ${runId}`,
       );
     }
+    if (authorization.kind === "council") {
+      if (advisorContext || authorization.providers.length !== 1 || !/^attempt_[a-f0-9-]{36}$/.test(authorization.id) ||
+          !authorization.council || authorization.council.signal.aborted ||
+          !Number.isSafeInteger(authorization.council.deadline) || Date.now() >= authorization.council.deadline ||
+          this.consumedAuthorizations.has(authorization.id))
+        throw new Error("MODEL_START_BLOCKED: invalid or reused Council authorization");
+      this.consumedAuthorizations.add(authorization.id);
+    }
     if (advisorContext) {
       if (authorization.kind !== "advisor_observation") {
         throw new Error(
@@ -86,12 +96,12 @@ export class ModelStartGuard {
           "MODEL_START_BLOCKED: advisor authorization binding mismatch (ready work, trigger, or purpose)",
         );
       }
-      if (this.consumedAdvisorAuthorizations.has(authorization.id)) {
+      if (this.consumedAuthorizations.has(authorization.id)) {
         throw new Error(
           `MODEL_START_BLOCKED: advisor authorization ${authorization.id} was already used`,
         );
       }
-      this.consumedAdvisorAuthorizations.add(authorization.id);
+      this.consumedAuthorizations.add(authorization.id);
     } else if (authorization.kind === "advisor_observation") {
       throw new Error(
         "MODEL_START_BLOCKED: an advisor_observation authorization can never start worker model work",

@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import type { PlanningProfile } from '@collab/contracts';
 import { EventStore } from '@collab/kernel';
 import { Coordinator } from '../src/coordinator.ts';
@@ -32,6 +32,8 @@ async function run(options: {
   profile?: PlanningProfile;
   budgets?: { perProvider?: number; combined?: number };
   maxCalls?: number;
+  maxDurationMinutes?: number;
+  preflightMinutes?: number;
   alwaysReject?: boolean;
   change?: (input: PlanningCall, task: any, result: any) => void;
 } = {}) {
@@ -41,9 +43,15 @@ async function run(options: {
   const id = new Coordinator(store, { codexBinary: '/unused' }).createRun({
     goal: 'Review a learning schedule.', planningProfile: options.profile ?? 'deep',
     budgets: options.budgets ?? {},
+    stopConditions: { maxDurationMinutes: options.maxDurationMinutes ?? null },
   }, true);
   const calls: PlanningCall[] = [];
   const port = fixturePort({ calls, alwaysReject: options.alwaysReject === true });
+  const preflight = port.preflight;
+  port.preflight = async () => {
+    if (options.preflightMinutes) vi.advanceTimersByTime(options.preflightMinutes * 60_000);
+    return preflight();
+  };
   const original = port.call;
   port.call = async input => {
     const reply = await original(input);
@@ -168,6 +176,27 @@ it.each([
   expect(p.status).toBe('ready');
 });
 
+it.each([
+  { maxDurationMinutes: 40, preflightMinutes: 0 },
+  // A second pair would finish at minute 45 without preflight, but at 49 with it.
+  { maxDurationMinutes: 47, preflightMinutes: 4 },
+])('reserves the draft and reviews within $maxDurationMinutes minutes including $preflightMinutes minutes of preflight', async options => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const start = Date.now();
+    const { calls, p } = await run({ ...options, change(input, task, result) {
+      vi.advanceTimersByTime(5 * 60_000);
+      if (input.phase === 'cross_review') challenge(result, task.round);
+    } });
+    expect(calls.map(c => c.phase)).toEqual(['proposal', 'proposal', 'cross_review', 'cross_review', 'synthesis', 'review', 'review']);
+    expect(Date.now() - start).toBe((options.preflightMinutes + 35) * 60_000);
+    expect(p.debateStop).toMatch(/Reserved time/);
+    expect(p.status).toBe('ready');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('charges a malformed optional reply but never spends a final review on its repair', async () => {
   const { calls, p } = await run({ budgets: { combined: 9 }, change(input, task, result) {
     if (input.phase !== 'cross_review') return;
@@ -175,10 +204,31 @@ it('charges a malformed optional reply but never spends a final review on its re
     if (task.round === 2 && input.role === 'claude') result.objections = [];
   } });
   expect(calls).toHaveLength(9);
+  expect(p.attempts).toHaveLength(9);
+  expect(p.attempts?.some(a => a.repairOf)).toBe(false);
   expect(p.steps.filter(s => s.phase === 'output_rejected')).toHaveLength(1);
   expect(p.steps.filter(s => s.phase === 'cross_review')).toHaveLength(3);
   expect(p.documents[0]?.dispositions).toHaveLength(3);
   expect(p.debateStop).toMatch(/budget/);
+  expect(p.reviews).toHaveLength(2);
+});
+
+it('records exactly one repair when the tenth call fits beside the final reviews', async () => {
+  let malformed = true;
+  const { calls, p } = await run({ budgets: { combined: 10 }, change(input, task, result) {
+    if (input.phase !== 'cross_review') return;
+    challenge(result, task.round);
+    if (input.key === '0|cross:claude:2' && malformed) {
+      malformed = false;
+      result.objections = [];
+    }
+  } });
+  expect(calls).toHaveLength(10);
+  const rejected = p.steps.find(s => s.phase === 'output_rejected')!;
+  const repairs = p.attempts!.filter(a => a.repairOf);
+  expect(repairs).toHaveLength(1);
+  expect(repairs[0]).toMatchObject({ role: 'claude', key: '0|cross:claude:2', repairOf: rejected.attemptId });
+  expect(p.steps.find(s => s.key === '0|cross:claude:2')?.attemptId).toBe(repairs[0]!.id);
   expect(p.reviews).toHaveLength(2);
 });
 

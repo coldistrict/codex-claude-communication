@@ -157,8 +157,8 @@ it('passes the selected cwd and task title into both real adapters without reusi
   const ok = { ok: true, billing: { route: 'subscription_allowance' } } as any;
   vi.spyOn(CodexAppServerClient.prototype, 'metadataPreflight').mockResolvedValue(ok);
   vi.spyOn(ClaudeAgentAdapter.prototype, 'metadataPreflight').mockResolvedValue(ok);
-  vi.spyOn(CodexAppServerClient.prototype, 'listModels').mockResolvedValue([{ model: 'fixture', isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'medium' }] }]);
-  vi.spyOn(ClaudeAgentAdapter.prototype, 'listModels').mockResolvedValue([{ value: 'default', resolvedModel: 'fixture', supportedEffortLevels: ['medium'] }]);
+  vi.spyOn(CodexAppServerClient.prototype, 'listModels').mockResolvedValue([{ model: 'fixture', isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }]);
+  vi.spyOn(ClaudeAgentAdapter.prototype, 'listModels').mockResolvedValue([{ value: 'default', resolvedModel: 'fixture', supportedEffortLevels: ['high'] }]);
   vi.spyOn(CodexAppServerClient.prototype, 'close').mockResolvedValue();
   const seen: unknown[] = [];
   const result = { text: '{}', usage: { input: 1, cachedInput: 0, output: 1, reasoning: 0 } } as any;
@@ -166,7 +166,10 @@ it('passes the selected cwd and task title into both real adapters without reusi
   vi.spyOn(ClaudeAgentAdapter.prototype, 'startBurst').mockImplementation(async function (this: any, input) { seen.push({ cwd: this.options.cwd, title: input.sessionTitle, resume: input.sessionId }); return result; });
   const port = realPlanningPort({ codexBinary: '/unused', environment: {} }, project);
   const input = { runId: 'run_test', phase: 'proposal', key: 'proposal', prompt: 'Shared evidence', sessionTitle: 'Course · Proposal · test', schema: {}, authorization: {}, signal: new AbortController().signal } as const;
-  for (const role of ['codex', 'claude'] as const) await port.call({ ...input, role } as PlanningCall);
+  for (const role of ['codex', 'claude'] as const) {
+    const response = await port.call({ ...input, role } as PlanningCall);
+    expect(response.identity?.effort).toBe('high');
+  }
   expect(seen).toEqual([1, 2].map(() => ({ cwd: project, title: input.sessionTitle, resume: undefined })));
   await port.close();
 });

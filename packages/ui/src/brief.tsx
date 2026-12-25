@@ -11,10 +11,10 @@ import {
   ShieldCheck,
   Sparkles,
 } from "lucide-preact";
-import { PLANNING_EFFORTS, type RunProjection } from "@collab/contracts";
+import { DEFAULT_PLANNING_EFFORT, PLANNING_EFFORTS, type RunProjection } from "@collab/contracts";
 import { readWithSession } from "./session.ts";
 import { byProject, projectName } from "./projects.tsx";
-import { effortLabel, ProviderMark } from "./ui.tsx";
+import { CLAUDE_MODELS, effortLabel, ProviderMark } from "./ui.tsx";
 
 export function BriefHeader() {
   return (
@@ -73,7 +73,7 @@ export function Examples({ onChoose }: { onChoose: (prompt: string) => void }) {
 
 function EffortOptions() {
   return <>{PLANNING_EFFORTS.map(value => (
-    <option key={value} value={value}>{effortLabel(value)}</option>
+    <option key={value} value={value} selected={value === DEFAULT_PLANNING_EFFORT}>{effortLabel(value)}</option>
   ))}</>;
 }
 
@@ -111,11 +111,7 @@ export function ModelFields() {
           <ProviderMark role="claude" /> Claude
         </span>
         <select name="claudeModel" aria-label="Claude model">
-          <option value="claude-opus-5-5">Opus 5.5</option>
-          <option value="claude-sonnet-5-5">Sonnet 5.5</option>
-          <option value="claude-haiku-5-5">Haiku 5.5</option>
-          <option value="default">Provider default</option>
-          <option value="claude-fable-5-2">Fable 5.2</option>
+          {CLAUDE_MODELS.map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select>
         <select name="claudeEffort" aria-label="Claude effort">
           <EffortOptions />

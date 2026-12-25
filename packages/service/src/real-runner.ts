@@ -414,6 +414,8 @@ export class RealCollaborationRunner {
     const projection = this.store.projection(runId);
     const goal = projection.goal;
     if (!goal) throw new Error("RUN_GOAL_MISSING");
+    if (goal.workflow === "council" || goal.council || projection.council || authorizationKind === "council")
+      throw new Error("COUNCIL_CANNOT_EXECUTE");
     // A run() after a failure is the user's audited retry: uncertain leases
     // from the failed incarnation are reconciled here, or an in-process
     // retry would block forever on its own ghost lease (a restart used to

@@ -21,6 +21,8 @@ type CustomLimits = Partial<Record<LimitField, string>>;
 
 export function ReviewSettings({ projectKey }: { projectKey: string }) {
   const [profile, setProfile] = useState<PlanningProfile>("standard");
+  const [automatic, setAutomatic] = useState(true);
+  const [effort, setEffort] = useState("high");
   // Preserve custom values when comparing modes, including blank fields.
   const [edits, setEdits] = useState<Partial<Record<PlanningProfile, CustomLimits>>>({});
   const limits = getPlanningLimits(profile);
@@ -63,6 +65,34 @@ export function ReviewSettings({ projectKey }: { projectKey: string }) {
           {profile === "standard" && " If needed, you can request a final revision."}
         </small>
       </div>
+      {profile === "deep" && (
+        <div class="automatic-council">
+          <label class="toggle-row">
+            <input type="checkbox" name="autoCouncil" checked={automatic}
+              aria-describedby="automatic-summary" onChange={(e) => setAutomatic(e.currentTarget.checked)} />
+            <span>Automatic Gemini review</span>
+          </label>
+          {automatic && (
+            <label class="critic-effort">
+              Gemini Neon
+              <select name="councilEffort" aria-label="Gemini Neon effort" value={effort} onChange={(e) => setEffort(e.currentTarget.value)}>
+                <option value="high">High</option>
+                <option value="xhigh">Extra High</option>
+              </select>
+            </label>
+          )}
+          <small id="automatic-summary">
+            {automatic ? <>
+              After both reviewers agree, Gemini critiques the answer. Codex and Claude reconsider material findings
+              independently and send their agreed response back for one final check.
+              <br />
+              Starting shares the brief, constraints, conditions, clarifications and agreed text with Google.
+              The text may quote files. Duet leaves out attachments and the private debate.
+              {" "}Subscription only · up to 9 extra calls and 60 minutes of work, plus one connection test if needed.
+            </> : "Codex and Claude will finish the review without sending anything to Gemini."}
+          </small>
+        </div>
+      )}
       <details class="advanced-settings">
         <summary>
           <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 14 })}</span>

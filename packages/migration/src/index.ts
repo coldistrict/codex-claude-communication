@@ -1,4 +1,4 @@
-import { documentMarkdown } from '@collab/kernel';
+import { runMarkdown } from '@collab/kernel';
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
@@ -207,10 +207,11 @@ export function exportRun(
   const run = store.projection(runId);
   writeFileSync(manifestPath, `${canonicalJson(run)}\n`, { mode: 0o600 });
   const files = [jsonlPath, transcriptPath, manifestPath];
-  const planning = run.planning;
-  if (planning?.documents.length) {
-    const path = join(destination, 'document.md');
-    writeFileSync(path, documentMarkdown(planning, run.goal?.completionEvidence, !!run.completedAt), { mode: 0o600 }); files.push(path);
+  const markdown = runMarkdown(run);
+  if (markdown !== undefined) {
+    const path = join(destination, "document.md");
+    writeFileSync(path, markdown, { mode: 0o600 });
+    files.push(path);
   }
   // Adviser files (observations.jsonl, notes.md, retrospective.md) are copied
   // by content with checksums; symbolic links are never followed.

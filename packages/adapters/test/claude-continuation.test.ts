@@ -130,3 +130,48 @@ describe('planning SDK tool and turn boundaries', () => {
     expect(queryCalls[0]?.options.canUseTool).toBeUndefined();
   });
 });
+
+describe("planning with Opus 5.6 at Extra High", () => {
+  const model = "claude-opus-5-6";
+  const header = { ...init("opus-review"), model };
+  async function review(...frames: unknown[]) {
+    queryCalls.length = 0;
+    scripts = [async function* () {
+      yield* frames;
+      yield { type: "result", subtype: "success", result: "Draft" };
+    }];
+    const adapter = new ClaudeAgentAdapter({ cwd: "/tmp/planning" });
+    (adapter as any).billing = { route: "subscription_allowance" };
+    return adapter.startBurst({
+      runId: "plan", prompt: "Review", executionProfile: "planning", model, effort: "xhigh",
+      authorization: { id: "plan-auth", kind: "user_goal", runId: "plan", providers: ["claude"], recordedAt: new Date().toISOString() },
+    });
+  }
+
+  it("sends the exact SDK options with no fallback or disabled thinking", async () => {
+    for (const frame of [header, { ...header, effort: "xhigh" }]) {
+      const result = await review(frame);
+      expect(result.text).toBe("Draft");
+      expect(result.reported).toEqual(frame === header ? { model } : { model, effort: "xhigh" });
+      const options = queryCalls[0]!.options;
+      expect(options).toMatchObject({ model, effort: "xhigh", tools: [], permissionMode: "dontAsk" });
+      expect(options.fallbackModel).toBeUndefined();
+      expect(options.thinking).toBeUndefined();
+    }
+    const result = await review(header, { type: "assistant", effort: "xhigh" });
+    expect(result.reported).toEqual({ model, effort: "xhigh" });
+  });
+
+  it("rejects missing initialization, model changes and reported effort overrides", async () => {
+    await expect(review()).rejects.toThrow("CLAUDE_MODEL_UNCONFIRMED");
+    await expect(review({ ...header, model: "claude-opus-5-5" })).rejects.toThrow("CLAUDE_MODEL_DRIFT");
+    await expect(review(header, { type: "assistant", message: { model: "claude-opus-5-5" } })).rejects.toThrow("CLAUDE_MODEL_DRIFT");
+    await expect(review(header, {
+      type: "system", subtype: "model_refusal_fallback", fallback_model: "claude-opus-5-5",
+    })).rejects.toThrow("CLAUDE_MODEL_DRIFT");
+    for (const effort of ["high", null]) {
+      await expect(review({ ...header, effort })).rejects.toThrow("CLAUDE_EFFORT_DRIFT");
+      expect(queryCalls).toHaveLength(1);
+    }
+  });
+});

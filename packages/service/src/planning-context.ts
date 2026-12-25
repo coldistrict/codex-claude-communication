@@ -2,7 +2,7 @@ import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { lstatSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
-import { assessConditions, PLANNING_FILE_BUDGET_BYTES, reviewsForDocument, type GoalPacket, type PlanningEvidence, type RunProjection } from '@collab/contracts';
+import { effectivePlanning, councilSummary, assessConditions, PLANNING_FILE_BUDGET_BYTES, reviewsForDocument, type GoalPacket, type PlanningEvidence, type RunProjection } from '@collab/contracts';
 import { redactSecrets } from '@collab/security';
 
 const AUTOMATIC_README_BYTES = 64_000;
@@ -26,7 +26,7 @@ export function collectPlanningContext(goal: GoalPacket, previous?: RunProjectio
   };
   add('User brief and constraints', [goal.goal, ...goal.constraints].join('\n'), 'supplied');
   if (goal.continuation) {
-    const planning = previous?.planning;
+    const planning = previous && effectivePlanning(previous);
     const doc = planning?.documents.at(-1);
     if (!previous?.completedAt || !previous.goal || previous.runId !== goal.continuation.runId ||
         !planning || !doc || doc.revision !== goal.continuation.revision) throw new Error('PROJECT_ANSWER_UNAVAILABLE');
@@ -38,6 +38,7 @@ export function collectPlanningContext(goal: GoalPacket, previous?: RunProjectio
       doc.title, doc.body, ...doc.assumptions, ...doc.nextSteps,
       ...new Set([...doc.unresolved, ...planning.issues]),
       `Earlier result: ${previous.state}. Agreement: ${planning.agreement}. Fulfillment: ${planning.fulfillment}.`,
+      ...(previous.council ? [councilSummary(previous)] : []),
       ...conditions.map(c => `Earlier requirement: ${c.condition} — ${c.status}. ${c.reason}`),
       ...reviews.flatMap(r => [
         `${r.reviewer} review: ${r.verdict}. ${r.rationale}`,

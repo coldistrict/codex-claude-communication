@@ -45,6 +45,44 @@ describe('planning workflow through the coordinator and event store (zero live c
 });
 
 describe('planning failure and recovery boundaries',()=>{
+  it.each([
+    { reported: { model: 'other-model' }, error: 'PLANNING_REPORTED_MODEL_MISMATCH' },
+    { reported: { model: 'test-model', effort: 'high' }, error: 'PLANNING_REPORTED_EFFORT_MISMATCH' },
+  ])('preserves usage and blocks a conflicting response ($error)', async ({ reported, error }) => {
+    const port = fixturePort();
+    const f = setup({}, { portFactory: () => ({
+      ...port,
+      async call(input) {
+        return { ...await port.call(input), identity: { model: 'test-model', effort: 'xhigh', reported } };
+      },
+    }) });
+    await f.run();
+    const p = f.store.projection(f.id);
+    expect(p.actions[0]?.body).toContain(error);
+    expect(p.planning?.steps.map(s => s.phase)).toEqual(['model_identity', 'usage']);
+    expect(p.planning?.steps.at(-1)).toMatchObject({ responseReceived: true, usage: { output: 50 } });
+    expect(p.planning?.attempts).toHaveLength(1);
+    f.store.close();
+  });
+
+  it('distinguishes a failed call from a reply with no token data after replay', async () => {
+    const port = fixturePort();
+    const f = setup({}, { portFactory: () => ({
+      ...port,
+      async call(input) {
+        if (input.role === 'claude') throw new Error('fixture provider failed');
+        return { ...await port.call(input), usageComplete: false, usage: { input: 0, cachedInput: 0, output: 0, reasoning: 0 } };
+      },
+    }) });
+    await f.run();
+    f.store.rebuildAllProjections();
+    const p = f.store.projection(f.id).planning!;
+    const usage = p.steps.filter(s => s.phase === 'usage');
+    expect(usage.map(s => s.responseReceived)).toEqual([true, false]);
+    expect(usage.map(s => s.usageComplete)).toEqual([false, false]);
+    expect(usage.map(s => s.attemptId)).toEqual(p.attempts?.map(a => a.id));
+    f.store.close();
+  });
   it('resumes a saved clarification after a service restart',async()=>{
     const f=setup({clarify:true});await f.run();const card=f.store.projection(f.id).actions[0]!;f.store.close();
     const store=new EventStore(join(f.root,'test.sqlite'));const coordinator=new Coordinator(store,{codexBinary:'/unused',planning:{portFactory:()=>fixturePort({clarify:true})}});
@@ -122,7 +160,10 @@ describe('fourth live trial regression: structured-output rejections are repaire
   await f.run();let p=f.store.projection(f.id);expect(p.completedAt).toBeNull();
   const card=p.actions[0]!;expect(card.kind).toBe('needs_input');expect(card.agent).toBe('codex');expect(card.actions).toEqual(['Retry collaboration','Cancel']);
   expect(card.body).toContain('Codex returned a response that did not fit the required structure');expect(card.body).toContain('approved while still raising a material objection');expect(card.body).toContain('REVIEW_APPROVAL_WITH_MATERIAL_OBJECTION');expect(card.body).toContain('resumes at the first incomplete stage');
-  expect(calls.filter(c=>c.phase==='cross_review'&&c.role==='codex')).toHaveLength(2);expect(p.planning!.steps.filter(s=>s.phase==='output_rejected')).toHaveLength(1);
+  expect(calls.filter(c=>c.phase==='cross_review'&&c.role==='codex')).toHaveLength(2);
+  const rejected = p.planning!.steps.filter(s => s.phase === 'output_rejected');
+  expect(rejected).toHaveLength(2);
+  expect(p.planning!.attempts?.at(-1)).toMatchObject({ id: rejected[1]!.attemptId, repairOf: rejected[0]!.attemptId });
   broken=false;await f.coordinator.decideAction(f.id,card.id,'Retry collaboration','');await settle(f);p=f.store.projection(f.id);
   expect(p.state).toBe('completed_consensus');expect(calls.filter(c=>c.phase==='proposal')).toHaveLength(2);expect(calls).toHaveLength(9);f.store.close();
  });
@@ -434,6 +475,7 @@ describe('planning stage retry and context boundaries', () => {
     expect(p.state).toBe('completed_consensus');
     expect(p.planning!.reviews.every(r => r.contextVersion === 1)).toBe(true);
     expect(p.planning!.steps.some(s => s.key === '0|cross:codex')).toBe(false);
+    expect(p.planning!.steps.filter(s => s.answeredDuringCall).map(s => s.role)).toEqual(['codex']);
     expect(calls.filter(c => c.key.startsWith('1|proposal:')).map(c => c.role)).toEqual(['codex', 'claude']);
     expect(calls.slice(3).every(c => c.prompt.includes('Two hours.'))).toBe(true);
     expect(p.planning!.steps.filter(s => s.phase === 'usage')).toHaveLength(calls.length);

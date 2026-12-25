@@ -1,3 +1,6 @@
+import { antigravity } from "@collab/adapters";
+import { effectivePlanning, type CriticPort } from "@collab/contracts";
+import { fields } from "@collab/kernel";
 import { openDesktopStep } from "./desktop.ts";
 import { CodexAppServerClient, codexBinary as installedCodex } from "@collab/adapters";
 import {
@@ -42,6 +45,7 @@ const CSP =
 
 export interface CollabServerOptions {
   stateFile: string;
+  critic?: CriticPort;
   planning?: import("./planning-runner.ts").PlanningOptions;
   uiDirectory?: string;
   /**
@@ -275,6 +279,7 @@ export function createCollabServer(options: CollabServerOptions) {
     const projection = store.projection(runId);
     return {
       ...projection,
+      ...(projection.council ? {planning:effectivePlanning(projection)} : {}),
       overhead: composeOverheadView(projection, store.usageRecords(runId)),
     };
   }
@@ -297,6 +302,13 @@ export function createCollabServer(options: CollabServerOptions) {
   });
   store.appendListener = (event) => advisorService.noteEvent(event);
   const coordinator = new Coordinator(store, {
+    ...(options.critic ? {critic:options.critic} : options.planning?.portFactory ? {} : {
+      critic:antigravity(result => {
+        store.db.exec("CREATE TABLE IF NOT EXISTS council_synthetic (at TEXT, runtime TEXT, model TEXT, passed INTEGER)");
+        store.db.prepare("INSERT INTO council_synthetic VALUES (?,?,?,?)")
+          .run(result.at,result.runtime,result.model,Number(result.passed));
+      })
+    }),
     ...(options.planning ? { planning: options.planning } : {}),
     codexBinary,
     ...(options.environment ? { environment: options.environment } : {}),
@@ -445,6 +457,37 @@ export function createCollabServer(options: CollabServerOptions) {
         publish(runId);
         json(response, 201, projectionForView(runId));
         return;
+      }
+      const councilMatch = url.pathname.match(/^\/api\/runs\/(run_[a-f0-9-]+)\/council\/(preview|consent|import|authorize|inspect|synthetic)$/);
+      if (request.method === "POST" && councilMatch) {
+        sessionFor(request,true);
+        const id = councilMatch[1]!;
+        const action = councilMatch[2];
+        const body = await readBody(request, action === "import" ? 410_000 : 16_384);
+        const runner = coordinator.council;
+        if (action === "preview") return json(response,200,await runner.preview(id,body));
+        if (action === "inspect") {
+          fields(body,"effort");
+          return json(response,200,await runner.inspect(id,body.effort));
+        }
+        if (action === "synthetic") {
+          fields(body,"effort fingerprint consent");
+          if (body.consent !== true) throw new Error("Explicit synthetic consent required");
+          return json(response,200,await runner.synthetic(id,body.effort,body.fingerprint));
+        }
+        if (action === "consent") {
+          fields(body,"token approval");
+          const linked = await runner.consent(id,body.token,body.approval);
+          return json(response,200,projectionForView(linked));
+        }
+        if (action === "import") {
+          fields(body,"seq raw");
+          runner.importReply(id,body.seq,body.raw);
+        } else {
+          fields(body,"seq");
+          runner.authorize(id,body.seq);
+        }
+        return json(response,200,projectionForView(id));
       }
       const runMatch = url.pathname.match(/^\/api\/runs\/([^/]+)$/);
       if (request.method === "GET" && runMatch) {

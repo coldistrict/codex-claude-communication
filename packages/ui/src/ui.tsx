@@ -1,6 +1,6 @@
 import { CodeXml, Asterisk } from "lucide-preact";
 import type { ComponentChildren } from "preact";
-import type { ProviderRole, RunProjection } from "@collab/contracts";
+import { councilStatus, COMPOSER_CLAUDE_MODEL, type PlanningCallIdentity, type ProviderRole, type RunProjection } from "@collab/contracts";
 
 /** Shared presentational primitives. Nothing here talks to the network. */
 
@@ -9,12 +9,43 @@ export const PROVIDER_NAME: Record<ProviderRole, string> = {
   claude: "Claude",
 };
 
+// Keep exact IDs in stored goals and diagnostics, including older runs.
+export const CLAUDE_MODELS = [
+  [COMPOSER_CLAUDE_MODEL, "Opus 5.6"],
+  ["claude-opus-5-5", "Opus 5.5"],
+  ["claude-sonnet-5-6", "Sonnet 5.6"],
+  ["claude-sonnet-5-5", "Sonnet 5.5"],
+  ["claude-haiku-5-5", "Haiku 5.5"],
+  ["default", "Provider default"],
+  ["claude-fable-5-2", "Fable 5.2"],
+] as const;
+
+export function modelLabel(model: string): string {
+  return CLAUDE_MODELS.find(([id]) => id === model)?.[1] ?? model;
+}
+
+export function planningModelInfo(run: RunProjection, role: ProviderRole) {
+  const requested = run.goal?.planningModels?.[role];
+  // Last response settings can differ from the original selection, e.g.
+  // when the user asked for the provider default.
+  const last = run.planning?.steps.findLast(s => s.role === role && s.phase === "model_identity");
+  return { requested, lastResponse: last?.output as PlanningCallIdentity | undefined };
+}
+
+export function ReportedSettings({ identity }: { identity: PlanningCallIdentity }) {
+  const info = identity.reported;
+  if (!info) return <>No provider confirmation recorded</>;
+  return <>Provider reported · <code>{info.model}</code> · {info.effort ? effortLabel(info.effort) + " effort" : "Effort unreported"}</>;
+}
+
 export type Tone = "working" | "attention" | "ok" | "warn" | "bad" | "muted" | "accent";
 
 const TERMINAL = new Set(["completed_consensus", "completed_disagreement", "cancelled", "failed"]);
 
 /** One human status for a run, shared by the sidebar, the header, and the live region. */
 export function runStatus(run: RunProjection): { label: string; tone: Tone } {
+  if (run.council) return {label:councilStatus(run.council),tone:run.state === "waiting_user" ? "attention" :
+    !run.completedAt ? "working" : run.council.reason || run.council.final?.concerns.length || run.council.final?.verdicts.some(v=>v.verdict!=="addressed") ? "warn":"ok"};
   if (run.actions.length) return { label: "Needs your input", tone: "attention" };
   if (run.completedAt || TERMINAL.has(run.state)) {
     if (run.state === "cancelled") return { label: "Cancelled", tone: "muted" };

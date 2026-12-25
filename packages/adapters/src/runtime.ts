@@ -4,11 +4,15 @@ import pins from '../../../pin-manifest.json' with { type: 'json' };
 export const codexBinary = pins.codex.binary;
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 const runFile = promisify(execFile);
-const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
+// npm can install a second SDK inside the adapters workspace. Check the
+// package resolved here, beside claude-adapter.ts, even when it isn't hoisted.
+export async function readClaudeSdkManifest() {
+  const entry = import.meta.resolve(pins.claude.sdkPackage);
+  return JSON.parse(await readFile(new URL('./package.json', entry), 'utf8'));
+}
 const hash = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 function canonical(x: any): any { return Array.isArray(x) ? x.map(canonical) : x && typeof x === 'object' ? Object.fromEntries(Object.keys(x).sort().map(k => [k, canonical(x[k])])) : x; }
 export interface RuntimeObservation { versionMatches: boolean; schemaMatches: boolean; sdkMatches: boolean; version: string; schemaHash?: string; sdkVersion?: string; trace: string[] }
@@ -54,7 +58,7 @@ export async function observeRuntime(provider: 'codex' | 'claude', binary: strin
         result = { version, schemaHash, versionMatches: version === pins.codex.version, schemaMatches: !missing.length && schemaHash === pins.codex.combinedSchemaCanonicalSha256, sdkMatches: true, trace: [`installed ${version}`, `schema SHA-256 ${schemaHash}`, ...missing.map(m => `missing contract: ${m}`)] };
       } finally { await rm(dir, { recursive: true, force: true }); }
     } else {
-      const sdk = JSON.parse(await readFile(join(root, 'node_modules', '@anthropic-ai', 'claude-agent-sdk', 'package.json'),'utf8'));
+      const sdk = await readClaudeSdkManifest();
       const cliHash = hash(await readFile(binary));
       result = { version, sdkVersion: sdk.version, versionMatches: version.split(' ')[0] === pins.claude.bundledCliVersion && cliHash === pins.claude.bundledCliSha256, sdkMatches: sdk.version === pins.claude.sdkVersion, schemaMatches: true, trace: [`installed ${version}`, `SDK ${sdk.version}`, `CLI SHA-256 ${cliHash}`] };
     }

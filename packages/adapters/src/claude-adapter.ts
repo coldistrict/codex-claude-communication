@@ -3,7 +3,7 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { query } from "@anthropic-ai/claude-agent-sdk";
-import type { BillingStatus } from "@collab/contracts";
+import type { BillingStatus, PlanningCallIdentity } from "@collab/contracts";
 import {
   globalModelStartGuard,
   type AdvisorStartContext,
@@ -290,6 +290,7 @@ export class ClaudeAgentAdapter {
   }): Promise<{
     sessionId: string | null;
     messages: unknown[];
+    reported?: PlanningCallIdentity["reported"];
     text: string;
     structuredOutput: unknown;
     usage: { input: number; cachedInput: number; output: number; reasoning: number };
@@ -297,6 +298,9 @@ export class ClaudeAgentAdapter {
     if (!this.billing || !["subscription_allowance", "existing_credits"].includes(this.billing.route)) {
       throw new Error("CLAUDE_PREFLIGHT_REQUIRED");
     }
+    if (input.authorization?.kind === "council" && (this.billing.route !== "subscription_allowance" ||
+        input.executionProfile !== "planning" || input.sessionId || !input.readOnly || !input.model ||
+        !input.effort || !input.outputSchema)) throw new Error("COUNCIL_READ_ONLY_SUBSCRIPTION_REQUIRED");
     const advisor = input.executionProfile === "advisor";
     if (
       advisor &&
@@ -377,6 +381,7 @@ export class ClaudeAgentAdapter {
   ): Promise<{
     sessionId: string | null;
     messages: unknown[];
+    reported?: PlanningCallIdentity["reported"];
     text: string;
     structuredOutput: unknown;
     usage: { input: number; cachedInput: number; output: number; reasoning: number };
@@ -461,6 +466,7 @@ export class ClaudeAgentAdapter {
       } as any,
     });
     let completed = false;
+    let reported: PlanningCallIdentity["reported"];
     for await (const message of stream) {
       const candidate = message as any;
       if (candidate.session_id) sink.setSession(String(candidate.session_id));
@@ -492,22 +498,35 @@ export class ClaudeAgentAdapter {
         await stream.interrupt();
         throw new Error("CLAUDE_BILLING_INTEGRITY_UNKNOWN");
       }
-      if (
-        input.model &&
-        candidate.type === "system" &&
-        candidate.subtype === "init" &&
-        String(candidate.model ?? "") !== input.model
-      ) {
-        // With an exact pinned model, the actual selected model reported by
-        // system/init must match; any drift or reroute fails closed.
+      const init = candidate.type === "system" && candidate.subtype === "init";
+      const assistant = candidate.type === "assistant" && !candidate.parent_tool_use_id && !candidate.error;
+      if (init || assistant) {
+        const model = init ? candidate.model : candidate.message?.model;
+        if (input.model && (init || model) && model !== input.model) {
+          await stream.interrupt();
+          throw new Error(
+            `CLAUDE_MODEL_DRIFT:requested=${input.model}:selected=${String(model ?? "unknown")}`,
+          );
+        }
+        if (init && input.model) reported = { model };
+        // Local SDK hosts can omit effort. An explicit null means no effort
+        // will be sent, which is a mismatch just like an explicit downgrade.
+        if (input.effort && candidate.effort !== undefined && candidate.effort !== input.effort) {
+          await stream.interrupt();
+          throw new Error(
+            `CLAUDE_EFFORT_DRIFT:requested=${input.effort}:selected=${String(candidate.effort ?? "none")}`,
+          );
+        }
+        if (reported && typeof candidate.effort === "string") reported.effort = candidate.effort;
+      }
+      if (input.model && candidate.type === "system" && candidate.subtype === "model_refusal_fallback") {
         await stream.interrupt();
-        throw new Error(
-          `CLAUDE_MODEL_DRIFT:requested=${input.model}:selected=${String(candidate.model ?? "unknown")}`,
-        );
+        throw new Error(`CLAUDE_MODEL_DRIFT:requested=${input.model}:fallback=${candidate.fallback_model}`);
       }
     }
     if (!completed) throw new Error("CLAUDE_RESULT_MISSING");
+    if (input.model && !reported) throw new Error("CLAUDE_MODEL_UNCONFIRMED");
     const outcome = sink.getOutcome();
-    return { ...outcome, messages };
+    return { ...outcome, messages, ...(reported ? { reported } : {}) };
   }
 }
