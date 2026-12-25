@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Activity, ArrowUpRight, ChevronRight, CirclePause, Clock3, X } from "lucide-preact";
-import { getPlanningLimits, type PlanningProjection, type ProviderRole, type RunProjection } from "@collab/contracts";
+import { getPlanningLimits, type PlanningCallIdentity, type PlanningProjection, type ProviderRole, type RunProjection } from "@collab/contracts";
 import { Markdown, PhaseTimeline, challengeLabel, planningStages } from "./planning-view.tsx";
-import { ProviderMark, PROVIDER_NAME, effortLabel, humanize } from "./ui.tsx";
+import { ProviderMark, PROVIDER_NAME, ReportedSettings, effortLabel, humanize, modelLabel, planningModelInfo } from "./ui.tsx";
 
 type Step = PlanningProjection["steps"][number];
 const roles: ProviderRole[] = ["codex", "claude"];
@@ -23,16 +23,21 @@ function callLabel(run: RunProjection, step: Step) {
 
 // A retry has the same logical key as its failed attempt. Pair events in
 // recorded order so each row opens its own model session and duration.
-export function callHistory(steps: Step[]) {
+export function callHistory(steps: Step[], attempts: PlanningProjection["attempts"] = []) {
+  const repaired = new Set(attempts.flatMap(a => a.repairOf ? [a.repairOf] : []));
   const calls: { step: Step; identity: Step | undefined; time: number }[] = [];
   let identity: Step | undefined;
   let pending: (typeof calls)[number] | undefined;
   for (const step of steps) {
     if (step.phase === "model_identity") identity = step;
     if (step.phase === "usage") {
-      const title = step.usageComplete ? "Response received" : "Incomplete call";
+      if (identity && (identity.role !== step.role || identity.attemptId !== step.attemptId)) identity = undefined;
+      const received = step.responseReceived ?? (step.usageComplete || !!identity);
+      const title = received ? "Response received" : "No response recorded";
       pending = {
-        step: { ...step, output: { title, body: "See the questions and diagnostics for this call." } },
+        step: { ...step, output: { title, body: received
+          ? "See the questions and diagnostics for this call."
+          : "Duet has no saved response for this attempt. Usage may be incomplete." } },
         identity,
         time: step.durationMs,
       };
@@ -42,17 +47,18 @@ export function callHistory(steps: Step[]) {
       const code = (step.output as { code?: string } | null)?.code;
       const reason =
         code === "REVIEW_REJECTION_REQUIRES_SPECIFIC_ISSUE"
-          ? "The reviewer asked for a revision without naming a material problem. Duet asked for a more specific review."
-          : "The response failed validation. Duet requested a correction. " +
+          ? "The reviewer asked for a revision without naming a material problem."
+          : "The response failed validation. " +
             humanize(String(code ?? "").toLowerCase());
+      const correction = step.attemptId && repaired.has(step.attemptId);
       const entry =
         step.phase === "output_rejected"
           ? {
               ...step,
-              output: { title: "Correction requested", body: reason },
+              output: { title: "Response rejected", body: reason + (correction ? " Duet started a correction." : "") },
             }
           : step;
-      if (pending) pending.step = entry;
+      if (pending && pending.step.role === step.role && pending.step.attemptId === step.attemptId) pending.step = entry;
       else calls.push({ step: entry, identity, time: step.durationMs });
       pending = undefined;
       identity = undefined;
@@ -101,7 +107,7 @@ function Contribution({
     verdict?: string;
     objections?: { issue: string; correction: string }[];
   };
-  const model = identity?.output as { model: string; effort: string } | undefined;
+  const model = identity?.output as PlanningCallIdentity | undefined;
   const [request, setRequest] = useState("");
   useEffect(() => {
     const dialog = ref.current!;
@@ -145,7 +151,8 @@ function Contribution({
         ))}
         {model && (
           <small>
-            {model.model} · {effortLabel(model.effort)} effort
+            Sent for this call · {model.model} · {effortLabel(model.effort)} effort<br/>
+            <ReportedSettings identity={model}/>
           </small>
         )}
         {identity?.session && (
@@ -196,7 +203,7 @@ export function ActivityRail({
   const combined = run.goal?.usefulWorkBudget.combined ?? getPlanningLimits(run.goal?.planningProfile).maxCalls;
   const usage = p.steps.filter((s) => s.phase === "usage");
   const elapsed = usage.reduce((s, entry) => s + entry.durationMs, 0);
-  const entries = callHistory(p.steps);
+  const entries = callHistory(p.steps, p.attempts);
   const current = entries.find((row) => row.step.key === choice);
   const paused = run.actions.length > 0 || run.state === "paused";
   const working = !run.completedAt && !paused && connected;
@@ -251,30 +258,22 @@ export function ActivityRail({
         <div class="participants">
           {roles.map((role) => {
             const budget = run.budgets.provider[role];
-            const model =
-              (
-                p.steps.findLast((s) => s.role === role && s.phase === "model_identity")?.output as
-                  | { model?: string }
-                  | undefined
-              )?.model ?? run.goal?.planningModels?.[role]?.model;
+            const { requested, lastResponse } = planningModelInfo(run, role);
+            const settings = lastResponse ?? requested;
             const running = active === role && working;
             return (
               <div class="participant" key={role}>
                 <ProviderMark role={role} />
-                <div>
-                  <strong>{PROVIDER_NAME[role]}</strong>
-                  <small>
-                    {run.billing[role]?.simulated
-                      ? "Demo"
-                      : model && model !== "default"
-                        ? model.replace("claude-opus-5-5", "Opus 5.5")
-                        : "Provider default"}
-                  </small>
-                </div>
+                <strong>{PROVIDER_NAME[role]}</strong>
                 <span class={running ? "running" : ""}>
                   {running && <span class="spinner" />}
                   {budget.consumed}/{budget.limit} calls
                 </span>
+                <small>
+                  {run.billing[role]?.simulated ? "Demo" : lastResponse ? "Last response" : "Requested"}
+                  {" · "}{modelLabel(settings?.model ?? "default")}
+                  {settings && <> · {effortLabel(settings.effort)}</>}
+                </small>
               </div>
             );
           })}
@@ -291,8 +290,8 @@ export function ActivityRail({
               <span class="spinner" />
             </li>
           )}
-          {calls > entries.length + (active && working ? 1 : 0) && (
-            <li class="repair-note">Interrupted work · no response recorded</li>
+          {connected && calls > entries.length + (active && working ? 1 : 0) && (
+            <li class="repair-note">Some attempts have no saved response.</li>
           )}
           {entries.map(({ step, time }) => {
             return (

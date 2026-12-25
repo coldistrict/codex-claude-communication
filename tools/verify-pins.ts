@@ -1,4 +1,4 @@
-import { observeRuntime } from "../packages/adapters/src/runtime.ts";
+import { observeRuntime, readClaudeSdkManifest } from "../packages/adapters/src/runtime.ts";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -24,9 +24,11 @@ function fail(predicate: string, detail: unknown): never {
 const nodeMajor = Number(process.versions.node.split(".")[0]);
 if (nodeMajor !== manifest.nodeMajor) fail("node.major", { expected: manifest.nodeMajor, actual: nodeMajor });
 
-const sdkPackage = JSON.parse(
-  await readFile(join(productRoot, "node_modules", "@anthropic-ai", "claude-agent-sdk", "package.json"), "utf8"),
-);
+for (const file of ["package.json", "packages/adapters/package.json"]) {
+  const declared = JSON.parse(await readFile(join(productRoot, file), "utf8")).dependencies[manifest.claude.sdkPackage];
+  if (declared !== manifest.claude.sdkVersion) fail("claude.sdkDependency", { file, declared, expected: manifest.claude.sdkVersion });
+}
+const sdkPackage = await readClaudeSdkManifest();
 if (sdkPackage.version !== manifest.claude.sdkVersion) {
   fail("claude.sdkVersion", { expected: manifest.claude.sdkVersion, actual: sdkPackage.version });
 }

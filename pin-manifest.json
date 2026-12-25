@@ -4,21 +4,21 @@
   "collabdSchemaVersion": 2,
   "codex": {
     "binary": "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
-    "version": "codex-cli 0.177.3",
+    "version": "codex-cli 0.180.0-alpha.5.1",
     "schemaSnapshot": "packages/adapters/test/fixtures/codex-planning-contract.json",
-    "combinedSchemaSha256": "07815987d36dbce253fcbc4d09a1cc1e375c724be0ebd4a7eb42df714cd2d890",
-    "combinedSchemaCanonicalSha256": "a3e50dddaa0d04e8e261e31fe2fbb1f3679e7968dd7e45202b6a1aa08acc1518",
+    "combinedSchemaSha256": "68b720a428fddd590266098214a1c7708ffdab8c9ca26e57c4af2e118e03ad57",
+    "combinedSchemaCanonicalSha256": "b31f483de488cd13ebcd1fc2d9d8a74e603a3a01ea3e247865c4a21ffbb6830e",
     "transport": "stdio://",
     "serviceTier": "standard",
     "compatibilityNote": "Measured desktop runtime and generated stable and experimental project schemas. Revalidate when the desktop runtime updates.",
-    "experimentalSchemaCanonicalSha256": "ee5246a737f5ca1bdb51a781922503be743d5cdc7e4c40f8e3fdbc4fbe09a950"
+    "experimentalSchemaCanonicalSha256": "8d8670df9c11a6b4ca36dece3b4526746c51021bb44542265dc66150a5540b6d"
   },
   "claude": {
     "sdkPackage": "@anthropic-ai/claude-agent-sdk",
-    "sdkVersion": "0.3.341",
+    "sdkVersion": "0.3.358",
     "usesBundledCli": true,
-    "bundledCliVersion": "2.1.341",
-    "bundledCliSha256": "d8764aa714ef64a5b11dfc56015586a1c93f9d013444c721a86d9bc8b1fbebcd",
+    "bundledCliVersion": "2.1.358",
+    "bundledCliSha256": "82c0947e258f28cc8531d6d37fb367f06f2731c9bc06368a54038250c34b8d89",
     "requiredCapabilities": [],
     "watchItems": [
       "--bare must never be passed",

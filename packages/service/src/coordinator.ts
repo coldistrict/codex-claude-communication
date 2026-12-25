@@ -4,6 +4,7 @@ import { dirname, join, extname, isAbsolute, relative, resolve } from "node:path
 import {
   DEFAULT_ADVISOR_CONFIG,
   getPlanningLimits,
+  isAutoCouncil,
   MIN_COMBINED_PLANNING_CALLS,
   MIN_PLANNING_CALLS_PER_PROVIDER,
   PLANNING_EFFORTS,
@@ -44,6 +45,7 @@ import type { RealCollaborationRunner } from "./real-runner.ts";
 
 import { PLANNING_EXTENSION_CALLS, PlanningRunner, type PlanningOptions } from './planning-runner.ts';
 
+import { CouncilRunner } from "./council-runner.ts";
 import { assertPlanningContextPath } from "./planning-context.ts";
 import { planningProject, verifyProjectFolder, type ProjectRequest } from "./planning-project.ts";
 
@@ -52,6 +54,7 @@ export interface CreateRunInput extends ProjectRequest {
   planningModels?: PlanningModels;
   planningProfile?: PlanningProfile;
   keepStageThreads?: boolean;
+  autoCouncil?: GoalPacket["autoCouncil"];
   goal: string;
   workspace?: string;
   constraints?: string[];
@@ -72,6 +75,7 @@ export interface CreateRunInput extends ProjectRequest {
 }
 
 export interface CoordinatorOptions {
+  critic?: import("@collab/contracts").CriticPort;
   planning?: Partial<PlanningOptions>;
   codexBinary: string;
   publish?: (runId: string) => void;
@@ -117,9 +121,11 @@ interface PendingApproval {
 
 export class Coordinator {
   readonly queue: ReadyQueue;
+  readonly council: CouncilRunner;
   private readonly bridges = new Map<string, ApprovalBridge>();
   private readonly pendingApprovals = new Map<string, PendingApproval>();
   private planningRunner: PlanningRunner | null = null;
+  private shuttingDown = false;
   private readonly pendingInputs = new Map<string, { runId: string; resolve: (value: unknown) => void; questions: any[] }>();
   private runnerPromise: Promise<RealCollaborationRunner> | null = null;
 
@@ -128,10 +134,16 @@ export class Coordinator {
     private readonly options: CoordinatorOptions,
   ) {
     this.queue = new ReadyQueue(store.db);
+    this.council = new CouncilRunner(store,{
+      codexBinary: options.codexBinary, ...(options.environment ? {environment:options.environment}:{}),
+      publish:id => options.publish?.(id), admitWork:() => options.resourceState?.().admitHeavyWork ?? true,
+      ...options.planning
+    },options.critic);
     this.recoverPersistedWaits();
   }
 
   createRun(input: CreateRunInput, deferExecution = false): string {
+    if (input && Object.hasOwn(input,"council")) throw new Error("USE_COUNCIL_PREVIEW");
     if (typeof input?.goal !== "string" || !input.goal.trim()) throw new Error("GOAL_REQUIRED");
     const workflow = input.workflow ?? (input.mode === 'fake' ? 'execution' : 'planning');
     if (!['planning','execution'].includes(workflow)) throw new Error('INVALID_WORKFLOW');
@@ -155,6 +167,10 @@ export class Coordinator {
       throw new Error('INVALID_PLANNING_PROFILE');
     }
     const planningProfile = workflow === 'planning' ? input.planningProfile ?? 'standard' : undefined;
+    if (input.autoCouncil !== undefined && (planningProfile !== "deep" ||
+        (input.mode ?? "real") !== "real" || !isAutoCouncil(input.autoCouncil))) {
+      throw new Error("INVALID_AUTOMATIC_COUNCIL");
+    }
     const limits = planningProfile && getPlanningLimits(planningProfile);
     const maximum = PLANNING_PROFILES.deep;
     if (input.budgets !== undefined && (!input.budgets || typeof input.budgets !== 'object' || Array.isArray(input.budgets))) {
@@ -273,6 +289,7 @@ export class Coordinator {
       ...(project ?? { projectContext: null }),
       ...(planningModels ? { planningModels } : {}),
       ...(planningProfile ? { planningProfile } : {}),
+      ...(input.autoCouncil ? { autoCouncil: input.autoCouncil } : {}),
       ...(project && input.keepStageThreads === true ? {keepStageThreads: true} : {}),
       goal: redactSecrets(input.goal.trim()),
       workspace,
@@ -289,9 +306,10 @@ export class Coordinator {
       stopConditions: { maxDurationMinutes },
       resourceMode,
       ...(advisor ? { advisor } : {}),
-      completionEvidence: (input.completionEvidence ?? []).map((evidence) =>
-        redactSecrets(evidence),
-      ),
+      // The planner emits a single assessment per distinct condition.
+      completionEvidence: input.autoCouncil
+        ? [...new Set((input.completionEvidence ?? []).map(redactSecrets))]
+        : (input.completionEvidence ?? []).map(redactSecrets),
       usefulWorkBudget: {
         perMaterialChallenge: perMaterialChallenge ?? 4,
         perProvider: perProvider ?? limits?.perProvider ?? 24,
@@ -531,6 +549,7 @@ export class Coordinator {
     const projection = this.store.projection(runId);
     if (!projection.goal) throw new Error("RUN_NOT_FOUND");
     if (projection.completedAt) throw new Error("RUN_ALREADY_TERMINAL");
+    if (projection.goal.workflow === "council") return this.council.cancel(runId);
     await this.stopActiveRun(runId);
     const reconciled = this.store.projection(runId);
     if (
@@ -549,7 +568,10 @@ export class Coordinator {
     this.options.publish?.(runId);
   }
 
-  async shutdown(): Promise<void> { await this.planningRunner?.close(); }
+  async shutdown(): Promise<void> {
+    this.shuttingDown = true;
+    await Promise.all([this.planningRunner?.close(), this.council.close()]);
+  }
   private planner(): PlanningRunner {
     return this.planningRunner ??= new PlanningRunner(this.store, { codexBinary: this.options.codexBinary, ...(this.options.environment ? { environment: this.options.environment } : {}), publish: id => this.options.publish?.(id), admitWork: () => this.options.resourceState?.().admitHeavyWork ?? true, onCodexServerRequest: (id, message) => this.handleCodexServerRequest(id, message), ...this.options.planning });
   }
@@ -569,6 +591,7 @@ export class Coordinator {
    * card; the UI renders it as a demo route, never as a proven one.
    */
   retryPreflight(runId: string, provider: ProviderRole, fixture?: "clean" | "blocked"): PreflightResult {
+    if (this.store.projection(runId).goal?.workflow === "council") throw new Error("COUNCIL_REQUIRES_CONSENT");
     const result =
       provider === "codex"
         ? evaluateCodexPreflight({
@@ -650,6 +673,7 @@ export class Coordinator {
   }
 
   retryRealPreflight(runId: string): void {
+    if (this.store.projection(runId).goal?.workflow === "council") throw new Error("COUNCIL_REQUIRES_CONSENT");
     queueMicrotask(() => {
       void this.runReal(runId, true);
     });
@@ -744,7 +768,23 @@ export class Coordinator {
 
   private async runReal(runId: string, executeModels: boolean): Promise<void> {
     try {
-      if (this.store.projection(runId).planning) { await this.planner().run(runId, executeModels); return; }
+      const saved = this.store.projection(runId);
+      if (!saved.goal || saved.goal.workflow === "council" || saved.goal.council || saved.council) return;
+      if (saved.planning) {
+        let clean = false;
+        try {
+          await this.planner().run(runId, executeModels);
+          clean = true;
+        } finally {
+          // Consensus is durable before provider cleanup finishes. Preserve the
+          // handoff even on shutdown, but never dispatch on failed cleanup.
+          if (executeModels && !saved.completedAt && saved.goal.autoCouncil) {
+            if (clean && !this.shuttingDown) this.council.beginAutomatic(runId);
+            else this.council.recoverHandoff(runId);
+          }
+        }
+        return;
+      }
       const runner = await this.realRunner();
       await runner.run(runId, executeModels);
     } catch (error) {
@@ -782,7 +822,13 @@ export class Coordinator {
   private recoverPersistedWaits(): void {
     for (const runId of this.store.listRunIds()) {
       const projection = this.store.projection(runId);
-      if (projection.completedAt) continue;
+      if (projection.completedAt) {
+        // A crash can land between planning_finished and the linked goal.
+        if (projection.goal?.workflow === "planning" && projection.goal.autoCouncil &&
+            projection.state === "completed_consensus") this.council.recoverHandoff(runId);
+        continue;
+      }
+      if (projection.goal?.workflow === "council") { this.council.recover(runId); continue; }
       if (projection.planning) {
         if (!projection.actions.length) this.append({ runId, actor: 'system', type: 'needs_input', idempotencyKey: `planning-recover:${projection.seq}`, payload: { card: { id: `planning_recover_${projection.seq}`, kind: 'needs_input', title: 'Resume saved planning work', body: 'The service restarted. Completed stages and revisions are saved. A pending provider call may have consumed usage without returning a result; retry resumes at the first incomplete stage.', actions: ['Retry collaboration','Cancel'] } } });
         continue;

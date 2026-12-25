@@ -40,6 +40,8 @@ export interface CodexClientOptions {
   configOverrides?: readonly string[];
   guard?: ModelStartGuard;
   onNotification?: (message: JsonRpcMessage) => void;
+  /** Recheck limits after asynchronous project and thread setup. */
+  assertCanStart?: () => void;
   /** Worker-burst model identity observed from thread responses. */
   onIdentity?: (identity: { model: string | null; effort: string | null }) => void;
   onServerRequest?: (message: JsonRpcMessage) => Promise<unknown>;
@@ -427,6 +429,9 @@ export class CodexAppServerClient {
     if (!this.billing || !["subscription_allowance", "existing_credits"].includes(this.billing.route)) {
       throw new Error("CODEX_PREFLIGHT_REQUIRED");
     }
+    if (authorization?.kind === "council" && this.billing.route !== "subscription_allowance")
+      throw new Error("COUNCIL_SUBSCRIPTION_REQUIRED");
+    this.options.assertCanStart?.();
     this.guard.authorize("codex", runId, authorization, advisorContext);
     return this.request("turn/start", { ...params, serviceTier: "standard" });
   }
@@ -455,6 +460,7 @@ export class CodexAppServerClient {
   }): Promise<{
     threadId: string;
     projectId?: string;
+    reported?: { model: string };
     archived?: boolean;
     turnId: string;
     text: string;
@@ -462,6 +468,9 @@ export class CodexAppServerClient {
     usage: { input: number; cachedInput: number; output: number; reasoning: number };
   }> {
     const advisor = input.executionProfile === "advisor";
+    if (input.authorization?.kind === "council" && (input.executionProfile !== "planning" ||
+        input.threadId || !this.options.advisorToolIsolation || !input.model || !input.effort || !input.outputSchema))
+      throw new Error("COUNCIL_READ_ONLY_PLANNING_REQUIRED");
     const isolated = advisor || input.executionProfile === "planning";
     if (
       advisor &&
@@ -520,12 +529,10 @@ export class CodexAppServerClient {
           effort: String(threadResult?.reasoningEffort ?? "") || null,
         });
       }
+      const threadModel = String(threadResult?.thread?.model ?? threadResult?.model ?? "");
       if (input.model) {
         // The thread response reports the actually selected model. Any drift
         // from the exact pinned id fails closed before the turn starts.
-        const threadModel = String(
-          threadResult?.thread?.model ?? threadResult?.model ?? "",
-        );
         if (threadModel !== input.model) {
           throw new Error(
             `CODEX_MODEL_DRIFT:requested=${input.model}:selected=${threadModel || "unknown"}`,
@@ -579,6 +586,9 @@ export class CodexAppServerClient {
         : "";
       result = {
         threadId,
+        // thread/start reports the model. Its default effort predates the
+        // explicit override in turn/start and cannot confirm that override.
+        ...(threadModel ? { reported: { model: threadModel } } : {}),
         ...(destination ? { projectId: destination.id } : {}),
         turnId,
         text: this.turnText.get(turnId) || persistedText,

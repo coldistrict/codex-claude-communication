@@ -1,6 +1,6 @@
 import { mkdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import type { GoalPacket } from "@collab/contracts";
+import { effectivePlanning, type GoalPacket } from "@collab/contracts";
 import type { EventStore } from "@collab/kernel";
 import { redactSecrets } from "@collab/security";
 
@@ -40,9 +40,10 @@ export function planningProject(
   if (projectRunId) {
     const previous = store.projection(projectRunId);
     const goal = previous.goal;
-    if (!previous.planning || !goal || (path && path !== goal.projectContext))
+    const planning = effectivePlanning(previous);
+    if (!planning || !goal || (path && path !== goal.projectContext))
       throw new Error("INVALID_PROJECT_SELECTION");
-    const doc = previous.planning.documents.at(-1);
+    const doc = planning.documents.at(-1);
     if (includeAnswer && (!previous.completedAt || !doc)) throw new Error("PROJECT_ANSWER_UNAVAILABLE");
     return {
       workspace: goal.workspace,

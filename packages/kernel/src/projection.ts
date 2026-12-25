@@ -9,6 +9,7 @@ import {
   type RunProjection,
   type StoredEvent,
 } from "@collab/contracts";
+import { applyCouncil } from "./council.ts";
 import { initialPlanning, assessDocument } from './documents.ts';
 
 export const DEFAULT_CHALLENGE_BUDGET = 4;
@@ -82,6 +83,9 @@ export function applyEvent(current: RunProjection, event: StoredEvent): RunProje
   next.seq = event.seq;
   const payload = event.payload as Record<string, any>;
 
+  if (next.goal?.workflow === "council" || (event.type === "goal_set" && payload.goal?.workflow === "council")) {
+    return applyCouncil(next,event);
+  }
   switch (event.type) {
     case "goal_set": {
       next.goal = payload.goal as GoalPacket;
@@ -165,6 +169,12 @@ export function applyEvent(current: RunProjection, event: StoredEvent): RunProje
       const role = payload.role as ProviderRole;
       if (payload.chargeBudget) {
         next.budgets.provider[role].consumed += 1;
+        if (next.planning && payload.attemptId) {
+          (next.planning.attempts ??= []).push({
+            id: payload.attemptId, role, key: payload.key,
+            ...(payload.repairOf ? { repairOf: payload.repairOf } : {}),
+          });
+        }
         if (payload.issueId) next.budgets.issues[payload.issueId]!.consumed += 1;
       }
       next.workers[role].state = "working";

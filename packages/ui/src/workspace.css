@@ -39,6 +39,7 @@ button svg, .how svg, .breadcrumb svg { flex-shrink: 0; }
 .project-group li { min-width: 0; }
 .run-item { padding: .6rem .62rem; border: 0; border-radius: 9px; }
 .run-item-selected,.run-item-selected:hover { background: var(--accent-soft); color: var(--accent-strong); box-shadow: none; }
+.gemini-history-label { font-size: .71rem; font-weight: 630; color: var(--accent-strong); }
 .run-item-goal { font-size: .8rem; font-weight: 540; line-height: 1.42; }
 .run-item-body { flex: 1; gap: .38rem; min-width: 0; }
 .run-item-meta { font-size: .675rem; gap: .35rem; justify-content: space-between; flex-wrap: wrap; }
@@ -104,6 +105,16 @@ button svg, .how svg, .breadcrumb svg { flex-shrink: 0; }
 .review-mode input { width: 1rem; height: 1rem; margin: 0; padding: 0; box-shadow: none; accent-color: var(--accent); cursor: inherit; }
 .review-mode small, .limits-summary small { color: var(--text-3); font-size: .76rem; font-weight: 450; line-height: 1.45; }
 .review-mode small { flex-basis: 100%; }
+.automatic-council {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem;
+  border: 1px solid var(--line); background: var(--surface-2); border-radius: 10px; padding: .8rem .95rem;
+}
+.automatic-council label { font-size: .82rem; font-weight: 620; }
+.automatic-council .toggle-row { gap: .5rem; margin-right: auto; align-items: center; }
+.automatic-council input { width: 1rem; height: 1rem; margin: 0; accent-color: var(--accent); }
+.automatic-council .critic-effort { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
+.automatic-council select { width: auto; padding: .4rem .55rem; font-size: .8rem; }
+.automatic-council small { flex-basis: 100%; font-size: .77rem; line-height: 1.55; color: var(--text-2); }
 .limits-summary { display: flex; align-items: baseline; gap: .18rem .8rem; flex-wrap: wrap; min-width: 0; }
 .review-limits { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(11rem, 100%), 1fr)); gap: .6rem .9rem; align-items: end; }
 .review-limits label { font-size: .8rem; }
@@ -150,9 +161,10 @@ button svg, .how svg, .breadcrumb svg { flex-shrink: 0; }
 .live-note.waiting { color: var(--warn); background: var(--warn-soft); }
 .live-note small { color: inherit; font-size: .72rem; }
 .participants { display:grid; gap: .8rem; margin: 1rem 0; padding-bottom: .98rem; border-bottom: 1px solid var(--line); }
-.participant { gap: .6rem; font-size: .79rem; }
-.participant > div, .call-log button > span:nth-child(2) { display:grid; gap: .06rem; min-width:0; overflow-wrap: anywhere; }
-.participant > span:last-child { margin-left: auto; font-size: .7rem; white-space:nowrap; color:var(--text-2); }
+.participant { display: grid; grid-template-columns: auto 1fr auto; gap: .18rem .5rem; font-size: .79rem; }
+.participant small { grid-column: 1/-1; overflow-wrap: anywhere; line-height: 1.45; }
+.call-log button > span:nth-child(2) { display:grid; gap: .06rem; min-width:0; overflow-wrap: anywhere; }
+.participant > span:last-of-type { font-size: .7rem; white-space:nowrap; color:var(--text-2); }
 .log-heading h3 { margin: 0; font-size: .8rem; font-weight: 750; }
 .call-log { list-style:none; margin: .6rem -.38rem 0; padding: 0; max-height: min(42vh, 29rem); overflow: auto; }
 .call-log li { margin: 0; }
@@ -181,6 +193,9 @@ button svg, .how svg, .breadcrumb svg { flex-shrink: 0; }
 .document-meta { font-size:.72rem; }
 .document-markdown { font: 425 .975rem/1.78 var(--font-sans); max-width: 72ch; overflow-wrap: anywhere; }
 .document-markdown h3 { font: 740 1.15rem var(--display); }
+.review > .document-markdown { font-size: .92rem; line-height: 1.55; }
+.review > .document-markdown > :last-child { margin-bottom: .6rem; }
+.review .objection-fix strong:first-child { display: block; }
 .early-drafts { display:grid; gap:.55rem; margin-top:1rem; }
 .draft-preview { border:1px solid var(--line); padding: .8rem; border-radius:10px; }
 .draft-preview summary { display:flex; align-items:center; gap:.65rem; font-size:.84rem; }
@@ -293,3 +308,29 @@ button svg, .how svg, .breadcrumb svg { flex-shrink: 0; }
 }
 
 .workspace-field #workspace-help { order:1; }
+
+/* Council shares the reading pane and the activity column with Deep. */
+.council { min-width:0; overflow-wrap:anywhere; font-size:.88rem; line-height:1.55; }
+.council-entry { margin-top:.85rem; }
+.council-panel { padding:clamp(1rem,3vw,1.6rem); }
+.council h3, .council h4 { margin:0; font-size:1rem; }
+.council h4 { font-size:.92rem; }
+.council small, .council p { display:block; color:var(--text-2); margin:.5rem 0; }
+.gemini-history { border-block: 1px solid var(--line); margin: .9rem 0; padding: .8rem 0; }
+.gemini-history details + details { border-top: 1px solid var(--line); }
+.gemini-history details > div { padding: .2rem .75rem .6rem; }
+.gemini-history time { color: var(--text-2); font-weight: 450; }
+.council .council-warning { color:var(--warn); font-weight:620; }
+.council .council-state { color:var(--accent-strong); background:var(--accent-soft); border-radius:8px; padding:.7rem; }
+.council label { display:block; font-weight:560; margin:.6rem 0; }
+.council pre, .council textarea { display:block; margin:.5rem 0; width:100%; max-height:24rem; overflow:auto; overflow-wrap:anywhere; white-space:pre-wrap; background:var(--surface-2); color:var(--text); font: .8rem/1.55 var(--font-mono); padding:.7rem; border:1px solid var(--line); border-radius:8px; }
+.council select { display:block; margin-top:.25rem; border:1px solid var(--line-2); color:var(--text); background:var(--surface); padding:.5rem; font-size:.88rem; border-radius:6px; }
+.council fieldset { min-width:0; margin:.8rem 0 0; padding:.8rem; border-radius:10px; border:1px solid var(--line-2); }
+.council legend, .council summary { font-weight:620; }
+.council summary { cursor:pointer; padding:.55rem 0; }
+.council-actions { display:flex; align-items:center; gap:.7rem; flex-wrap:wrap; }
+.council-compare { display:grid; gap:1rem; grid-template-columns:repeat(auto-fit,minmax(min(16rem,100%),1fr)); }
+.council .btn { white-space:normal; margin:.3rem .4rem .3rem 0; }
+.council-log { list-style:none; padding:0; font-size:.79rem; }
+.council-log li, .council-finding { border-top:1px solid var(--line); margin-top:.9rem; padding:.9rem 0 0; }
+.council-log li p,.council-log li small { margin:.15rem 0; }

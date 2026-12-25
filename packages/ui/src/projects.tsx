@@ -9,6 +9,7 @@ import {
   Folder,
   FolderOpen,
   Inbox,
+  History,
   Search,
   X,
 } from "lucide-preact";
@@ -55,6 +56,10 @@ export function DuetMark() {
   );
 }
 
+function hasGeminiSession(run: RunProjection) {
+  return run.council?.attempts.some((attempt) => attempt.role === "gemini");
+}
+
 export function ProjectHistory({
   runs,
   selectedId,
@@ -67,25 +72,33 @@ export function ProjectHistory({
   now: number;
 }) {
   const [search, setSearch] = useState("");
-  const [inbox, setInbox] = useState(false);
+  const [filter, setFilter] = useState<"all" | "attention" | "gemini">("all");
+  const inbox = filter === "attention";
+  const gemini = filter === "gemini";
+  const geminiReviews = runs.filter(hasGeminiSession).length;
   const [collapsed, setCollapsed] = useState(new Set<string>());
-  const needsInput = runs.filter((run) => run.actions.length > 0).length;
+  const attention = (run:RunProjection) => run.actions.length > 0 || (run.council && run.state === "waiting_user");
+  const needsInput = runs.filter(attention).length;
   const groups = useMemo(() => {
     const query = search.trim().toLowerCase();
     return byProject(
       runs.filter(
         (run) =>
-          (!inbox || run.actions.length) &&
+          (!inbox || attention(run)) && (!gemini || hasGeminiSession(run)) &&
           (!query ||
             [
               projectName(run),
+              run.council && "Council Gemini critique",
+              hasGeminiSession(run) ? "Antigravity" : undefined,
+              run.council?.packets.critique?.model,
+              run.council?.packets.final?.model,
               run.goal?.goal,
               run.goal?.workspace,
               run.planning?.documents.at(-1)?.title,
             ].some((value) => value?.toLowerCase().includes(query))),
       ),
     );
-  }, [runs, search, inbox]);
+  }, [runs, search, inbox, gemini]);
   return (
     <>
       <div class="history-controls">
@@ -104,12 +117,19 @@ export function ProjectHistory({
             </button>
           )}
         </div>
-        <button type="button" class="inbox-link" aria-pressed={inbox} onClick={() => setInbox(!inbox)}>
+        <button type="button" class="inbox-link" aria-pressed={inbox} onClick={() => setFilter(inbox ? "all" : "attention")}>
           <Inbox size={17} /> Needs attention <span>{needsInput}</span>
         </button>
+        {(geminiReviews > 0 || gemini) && (
+          <button type="button" class="inbox-link" aria-pressed={gemini}
+            title="Show Antigravity reviews by project"
+            onClick={() => setFilter(gemini ? "all" : "gemini")}>
+            <History size={17} /> Gemini history <span>{geminiReviews}</span>
+          </button>
+        )}
       </div>
       <h2 id="run-list-heading">
-        {inbox ? "Needs attention" : "Projects"} <span>{groups.length}</span>
+        {inbox ? "Needs attention" : gemini ? "By project" : "Projects"} <span>{groups.length}</span>
       </h2>
       <div class="project-groups">
         {groups.length === 0 && (
@@ -129,7 +149,7 @@ export function ProjectHistory({
                 type="button"
                 onClick={() => {
                   setSearch("");
-                  setInbox(false);
+                  setFilter("all");
                 }}
               >
                 Show all projects
@@ -182,7 +202,17 @@ export function ProjectHistory({
                           onClick={() => onSelect(run.runId)}
                         >
                           <span class="run-item-body">
-                            <span class="run-item-goal">{run.goal?.goal ?? run.runId}</span>
+                            {gemini && <span class="gemini-history-label">
+                              {run.council?.attempts.some(a => a.stage === "final") ? "Critique & final check" : "Critique"}
+                              {" · "}{new Date(run.goal!.createdAt).toLocaleDateString()}
+                            </span>}
+                            <span class="run-item-goal">
+                              {run.council && !gemini && "Council · v"+run.planning!.documents[0]!.number+" · Both approved · "+(run.goal?.completionEvidence.length ? "Requirements met":"No requirements")+" · "}
+                              {run.goal?.goal ?? run.runId}
+                            </span>
+                            {gemini && <small>
+                              v{run.planning!.documents[0]!.number} · Both approved · {run.goal?.completionEvidence.length ? "Requirements met" : "No requirements"}
+                            </small>}
                             <span class="run-item-meta">
                               <span class={`run-item-status tone-${status.tone}`}>
                                 {run.actions.length > 0 ? (

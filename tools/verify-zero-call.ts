@@ -1,4 +1,4 @@
-import { modelCallStructure } from "./model-call-structure.ts";
+import { auditAntigravity, modelCallStructure } from "./model-call-structure.ts";
 import { readFile, readdir } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -132,15 +132,16 @@ for (const [file, text] of sources) {
   }
 }
 
-// 4. Provider process/spawn allowlist: only the two adapters may spawn or
+// 4. Provider process/spawn allowlist: only allowlisted adapters may spawn or
 // exec provider binaries or SDK runtimes.
-assertOnlyIn("provider_spawn", perFile(/\bspawn\(/g), { "codex-client.ts": 1 });
+assertOnlyIn("provider_spawn", perFile(/\bspawn\(/g), { "codex-client.ts": 1, "antigravity.ts": 1 });
 assertOnlyIn("provider_exec_file", perFile(/\bexecFileAsync\(/g), {
   "claude-adapter.ts": 1,
   "directory-picker.ts": 1,
   "resources.ts": 1,
 });
 
+for (const [file, source] of sources) auditAntigravity(basename(file),source);
 // 5. Forbidden billing calls stay absent everywhere.
 const joined = [...sources.values()].join("\n");
 for (const forbiddenCall of [
@@ -172,6 +173,7 @@ process.stdout.write(
   `RESULT ${JSON.stringify({
     suite: "zero-call-audit",
     passed: true,
+    guardedAntigravityAgentSites: 1,
     guardedCodexTurnStarts: turnStarts,
     guardedClaudeModelQueries: sdkModelQueries,
     metadataOnlyClaudeQueries: sdkMetadataQueries,

@@ -17,9 +17,16 @@ const plan = 'Test the two-session schedule before starting.\n'.repeat(1900);
 writeFileSync(join(project, file), plan);
 let resume!: () => void;
 const roundTwo = new Promise<void>(resolve => { resume = resolve; });
+let publishRevision!: () => void;
+const revision = new Promise<void>(resolve => { publishRevision = resolve; });
+const priorities = [
+  "3. Third priority", "", "   - First detail", "   - Second detail",
+  "     Continued detail", "", "   ```", "   9. Code only", "   ```", "",
+  "4. Fourth priority", "", "5. Fifth priority", "", "End of list.",
+].join("\n");
 const extraHigh = {
   codex: { model: 'gpt-6.3-astra', effort: 'xhigh' },
-  claude: { model: 'claude-fable-5-2', effort: 'xhigh' },
+  claude: { model: 'claude-opus-5-6', effort: 'xhigh' },
 };
 let disagree = false;
 const app = createCollabServer({
@@ -33,7 +40,12 @@ const app = createCollabServer({
         ...port,
         async call(input) {
           if (input.key === '0|cross:claude:2') await roundTwo;
+          if (input.phase === 'revision') await revision;
           const reply = await port.call(input);
+          if (input.phase === 'review' && input.role === 'claude') {
+            const { result } = reply.output as { result: PlanningReview };
+            result.rationale += '\n\n**Checks**\n- Scope\n- `Deadline`';
+          }
           if (input.key === '0|cross:claude') {
             const { result } = reply.output as { result: PlanningReview };
             result.verdict = 'revision_requested';
@@ -43,11 +55,13 @@ const app = createCollabServer({
           if (input.phase === 'synthesis') {
             const { result } = reply.output as { result: PlanningDocument };
             const { task } = JSON.parse(input.prompt.split('\n\n').at(-1)!);
-            result.body += ' Test the schedule for one week.';
+            result.body += ' Test the schedule for one week.\n\n' + priorities;
             result.dispositions = task.crossReviews.flatMap(({ output }: { output: PlanningReview }) =>
               output.objections.map(o => ({ objectionId: o.id, disposition: 'addressed', reason: 'Added a pilot week.' })));
           }
-          return disagree ? reply : { ...reply, identity: extraHigh[input.role] };
+          const settings = extraHigh[input.role];
+          const reported = input.role === "claude" ? settings : { model: settings.model };
+          return disagree ? reply : { ...reply, identity: { ...settings, reported } };
         },
       };
     },
@@ -84,13 +98,18 @@ try {
   const codexReasoning = page.getByLabel('Codex reasoning', { exact: true });
   const claudeEffort = page.getByLabel('Claude effort', { exact: true });
   for (const field of [codexReasoning, claudeEffort]) {
-    await expect(field).toHaveValue('medium');
+    await expect(field).toHaveValue('high');
     await expect(field.locator('option')).toHaveText(['Medium', 'High', 'Extra High']);
   }
   await page.getByLabel('Codex model', { exact: true }).selectOption(extraHigh.codex.model);
-  await page.getByLabel('Claude model', { exact: true }).selectOption(extraHigh.claude.model);
+  const claudeModel = page.getByLabel('Claude model', { exact: true });
+  await expect(claudeModel).toHaveValue(extraHigh.claude.model);
+  for (const id of ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-6', extraHigh.claude.model]) {
+    await claudeModel.selectOption(id);
+    await expect(claudeModel).toHaveValue(id);
+  }
   await codexReasoning.selectOption({ label: 'Extra High' });
-  await expect(claudeEffort).toHaveValue('medium');
+  await expect(claudeEffort).toHaveValue('high');
   await claudeEffort.selectOption({ label: 'Extra High' });
   await settings.click();
   await files.fill(file);
@@ -100,6 +119,7 @@ try {
   await verifyLimits(6, 10, 10);
   await mode('Deep review').check();
   await verifyLimits(30, 60, 120);
+  await page.getByLabel('Automatic Gemini review').uncheck();
   await expect(page.getByText(/One file can use the full 160 KB/)).toBeVisible();
   await expect(files).toHaveValue(file);
   await expect(page.locator('#review-summary')).toContainText('10 challenge rounds');
@@ -120,12 +140,43 @@ try {
   await expect(page.locator('.live-note')).toContainText('Claude is answering objections in challenge round 2');
   await expect(page.locator('.call-log .running')).toContainText('Challenge round 2');
   await expect(page.locator('.phase-progress > .active')).toContainText('Challenge round 2');
+  await expect(page.locator('.participants')).toContainText('Opus 5.6 · Extra High');
   resume();
+  const checkLists = async (container: string) => {
+    const list = page.locator(container + ' .document-markdown > ol');
+    await expect(list).toHaveAttribute('start', '3');
+    assert.deepEqual(await list.locator(':scope > li').evaluateAll(items => items.map(li => li.getAttribute('value'))), ['3','4','5']);
+    await expect(list.locator('li > ul > li')).toHaveCount(2);
+    await expect(list.locator('li > ul > li').last()).toContainText('Continued detail');
+    await expect(list.locator('li > pre > code')).toHaveText('9. Code only');
+  };
+  await expect(page.locator('.live-note')).toContainText('preparing version 2', { timeout: 20_000 });
+  await checkLists('.document');
+  await page.getByRole('button', { name: 'Stay on this version' }).click();
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: {
+      writeText() { return new Promise<void>(done => { (window as any).finishCopy = done; }); },
+    } });
+  });
+  await page.getByRole('button', { name: 'Copy answer' }).click();
+  await page.getByRole('button', { name: 'Follow latest' }).focus();
+  publishRevision();
+  await expect(page.locator('.revision-notice')).toContainText('Version 2 is available');
+  await expect(page.getByRole('button', { name: 'Back to latest' })).toBeFocused();
+  await expect(page.getByLabel('Document revision')).toHaveValue('1');
+  await page.getByRole('button', { name: 'Back to latest' }).click();
+  await page.evaluate(() => (window as any).finishCopy());
+  await expect(page.getByRole('button', { name: 'Copy answer' })).toBeVisible();
   // The remaining calls persist a full-size project snapshot on each update.
   await expect(page.locator('.planning-status')).toContainText('Both approved', { timeout: 20_000 });
+  const rationale = page.locator('.review-claude > .document-markdown');
+  await expect(rationale.locator('strong')).toHaveText('Checks');
+  await expect(rationale.locator('ul li')).toHaveCount(2);
+  await expect(rationale.locator('li code')).toHaveText('Deadline');
   const run = app.store.projection(app.store.listRunIds()[0]!);
   assert.deepEqual(run.goal!.planningModels, extraHigh);
   assert.equal(run.goal!.planningProfile, 'deep');
+  assert.equal(run.goal!.autoCouncil, undefined);
   assert.equal(run.goal!.usefulWorkBudget.perProvider, 30);
   assert.equal(run.goal!.usefulWorkBudget.combined, 60);
   assert.equal(run.goal!.stopConditions?.maxDurationMinutes, 120);
@@ -136,16 +187,29 @@ try {
   await expect(page.locator('.log-heading')).toContainText('12 of 60 combined');
   await expect(page.locator('.call-log button')).toHaveCount(12);
   await expect(page.getByLabel('Document revision')).toHaveValue('2');
+  await expect(page.locator('.diag pre')).toHaveCount(0);
+  await page.getByText('Messages, provider activity, usage, and diagnostics', { exact: true }).click();
+  await expect(page.getByText(/Sent for last response/).filter({ hasText: 'claude-opus-5-6' })).toContainText('Extra High');
+  await page.getByText('Original provider responses before validation', { exact: true }).click();
+  await expect(page.locator('.diag pre')).toHaveCount(12);
+  await page.getByText('Original provider responses before validation', { exact: true }).click();
+  await expect(page.locator('.diag pre')).toHaveCount(0);
+  await page.getByText('Messages, provider activity, usage, and diagnostics', { exact: true }).click();
+  await page.locator('.call-log button').filter({ hasText: 'Combined draft' }).click();
+  await checkLists('dialog.contribution');
+  await page.keyboard.press('Escape');
   await checkLayout();
   await page.reload();
   const rounds = page.locator('.call-log button').filter({ hasText: 'Challenge round 2' });
   await expect(rounds).toHaveCount(2);
   await rounds.filter({ hasText: 'Claude' }).click();
   await expect(page.getByRole('dialog')).toContainText('Claude · Challenge round 2');
-  await expect(page.getByRole('dialog')).toContainText('claude-fable-5-2 · Extra High effort');
+  await expect(page.getByRole('dialog')).toContainText('claude-opus-5-6 · Extra High effort');
+  await expect(page.getByRole('dialog')).toContainText('Provider reported · claude-opus-5-6 · Extra High effort');
   await page.keyboard.press('Escape');
   await rounds.filter({ hasText: 'Codex' }).click();
   await expect(page.getByRole('dialog')).toContainText('gpt-6.3-astra · Extra High effort');
+  await expect(page.getByRole('dialog')).toContainText('Effort unreported');
   await page.keyboard.press('Escape');
 
   // A hidden dialog retains an unsent review and custom limits.
@@ -167,8 +231,12 @@ try {
   await start.click();
   await expect(page.locator('.planning-status')).toContainText('Disagreement recorded');
   const second = app.store.projection(app.store.listRunIds().find(id => id !== run.runId)!);
+  assert.equal(second.goal!.planningModels?.codex?.effort, 'high');
+  assert.equal(second.goal!.planningModels?.claude?.effort, 'high');
   assert.equal(second.goal!.usefulWorkBudget.combined, 11);
   assert.ok(second.planning!.revisionStop);
+  assert.deepEqual(second.goal?.autoCouncil, { version: 1, effort: 'high' });
+  assert.equal(app.store.listRunIds().length, 2, 'Disagreement must not trigger Gemini');
   await expect(page.locator('.review-outcome')).toContainText(second.planning!.revisionStop);
   await expect(page.locator('.log-heading')).toContainText('9 of 11 combined');
   await expect(page.locator('.review-outcome')).toContainText('2 challenge rounds · 0 revisions');
@@ -176,6 +244,7 @@ try {
   console.log('Debate browser fixtures passed. No live model calls.');
 } finally {
   resume();
+  publishRevision();
   await browser.close();
   await app.close();
   rmSync(root, { recursive: true, force: true });

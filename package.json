@@ -22,10 +22,12 @@
     "verify:debate": "PLAYWRIGHT_BROWSERS_PATH=.playwright node --import tsx tools/debate-browser.ts",
     "verify:projects": "PLAYWRIGHT_BROWSERS_PATH=.playwright node --import tsx tools/project-routing-browser.ts",
     "verify:ui-regressions": "PLAYWRIGHT_BROWSERS_PATH=.playwright node --import tsx tools/ui-regressions.ts",
-    "evaluate:planning": "node --import tsx tools/planning-evaluation.ts"
+    "evaluate:planning": "node --import tsx tools/planning-evaluation.ts",
+    "verify:council-scenarios": "PLAYWRIGHT_BROWSERS_PATH=.playwright node --import tsx tools/council-scenarios.ts",
+    "verify:council": "PLAYWRIGHT_BROWSERS_PATH=.playwright node --import tsx tools/council-browser.ts"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.341",
+    "@anthropic-ai/claude-agent-sdk": "0.3.358",
     "preact": "10.27.2"
   },
   "devDependencies": {

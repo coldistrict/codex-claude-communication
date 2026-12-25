@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import {
   getPlanningLimits,
+  isAutoCouncil,
   reviewsForDocument,
   PROVIDER_ROLES,
   TERMINAL_RUN_STATES,
@@ -15,7 +16,8 @@ import {
 } from "@collab/contracts";
 import { canonicalJson, digest, newId, sha256 } from "./canonical.ts";
 import { KernelError } from "./errors.ts";
-import { replay } from "./projection.ts";
+import { councilOrigin } from "./council.ts";
+import { applyEvent, replay } from "./projection.ts";
 import { draftPredatesAnswer, validateDocument, validateReview, validateRevisionContent } from './documents.ts';
 import type { UsageRecord } from "./overhead.ts";
 
@@ -263,7 +265,16 @@ export class EventStore {
     return row ? JSON.parse(row.projection_json) : replay(runId, []);
   }
 
+  // Dispatchers must distinguish a committed insert from an idempotent read.
+  appendFresh<T>(command: AppendCommand<T> & {expectedSeq:number}): StoredEvent<T> {
+    return this.insert(command, true);
+  }
+
   append<T>(command: AppendCommand<T>): StoredEvent<T> {
+    return this.insert(command, false);
+  }
+
+  private insert<T>(command: AppendCommand<T>, fresh:boolean): StoredEvent<T> {
     const payloadJson = canonicalJson(command.payload);
     const existing = this.db
       .prepare(
@@ -273,6 +284,7 @@ export class EventStore {
       | { payload_json: string; type: string; actor: string }
       | undefined;
     if (existing) {
+      if (fresh) throw new KernelError("DUPLICATE_CONFLICT", "A replay cannot authorize dispatch");
       if (
         existing.payload_json !== payloadJson ||
         existing.type !== command.type ||
@@ -317,6 +329,24 @@ export class EventStore {
       ...eventBase,
       hash: digest(eventBase),
     };
+
+    const opening = command.type === "goal_set" ? (command.payload as {goal:GoalPacket}).goal : undefined;
+    if (opening?.workflow === "council" || current.goal?.workflow === "council") {
+      if (command.expectedSeq !== current.seq || current.seq !== seq - 1)
+        throw new KernelError("STALE_SEQUENCE", "Council requires the current sequence");
+      if (opening) {
+        const sourceId = opening.council?.runId;
+        if (!sourceId || this.events(sourceId).at(-1)?.type !== "planning_finished")
+          throw new KernelError("INVALID_STATE", "Council requires a terminal planning review");
+        this.verifyHashChain(sourceId);
+        const origin = councilOrigin(replay(sourceId,this.events(sourceId)), opening.createdAt);
+        if (digest(origin.goal) !== digest(opening) || digest(origin.original) !== digest((command.payload as any).original))
+          throw new KernelError("INVALID_EVENT", "Invalid Council source binding");
+      }
+      applyEvent(current,event);
+    } else if (command.type.startsWith("council_") || opening?.council) {
+      throw new KernelError("INVALID_STATE", "Council workflow required");
+    }
 
     this.db.exec("BEGIN IMMEDIATE");
     try {
@@ -518,7 +548,11 @@ export class EventStore {
     if (PROVIDER_ONLY.has(command.type) && !PROVIDER_ROLES.includes(command.actor as ProviderRole)) {
       throw new KernelError("ACTOR_FORBIDDEN", `${command.type} requires a provider actor`);
     }
-    if (USER_ONLY.has(command.type) && command.actor !== "user") {
+    // A linked automatic review is derived from the user-authored Deep goal.
+    // appendFresh also verifies the full source binding against its event chain.
+    const opening = command.type === "goal_set" ? (command.payload as { goal?: GoalPacket }).goal : undefined;
+    const linked = opening?.workflow === "council" && opening.autoCouncil && command.actor === "coordinator";
+    if (USER_ONLY.has(command.type) && command.actor !== "user" && !linked) {
       throw new KernelError("ACTOR_FORBIDDEN", `${command.type} requires the user actor`);
     }
     if (COORDINATOR_ONLY.has(command.type) && command.actor !== "coordinator") {
@@ -532,13 +566,20 @@ export class EventStore {
     }
     if (command.type === "goal_set") {
       if (projection.goal) throw new KernelError("INVALID_STATE", "Goal Packet is immutable");
-      const goal = (command.payload as { goal?: GoalPacket }).goal;
+      const goal = opening;
+      if (goal?.autoCouncil !== undefined && (!isAutoCouncil(goal.autoCouncil) ||
+          goal.planningProfile !== "deep" || !["planning", "council"].includes(goal.workflow ?? "") ||
+          goal.authority.permissionPreset !== "read_only")) {
+        throw new KernelError("INVALID_EVENT", "Invalid automatic Council settings");
+      }
       if (!goal || goal.runId !== command.runId || goal.digest !== digest({
         goal: goal.goal,
         ...(goal.workflow ? { workflow: goal.workflow, projectContext: goal.projectContext ?? null } : {}),
         ...(goal.projectName !== undefined ? { projectName: goal.projectName } : {}),
+        ...(goal.autoCouncil ? { autoCouncil: goal.autoCouncil } : {}),
         ...(goal.keepStageThreads !== undefined ? { keepStageThreads: goal.keepStageThreads } : {}),
         ...(goal.continuation ? { continuation: goal.continuation } : {}),
+        ...(goal.council ? { council: goal.council } : {}),
         ...(goal.planningModels ? { planningModels: goal.planningModels } : {}),
         ...(goal.planningProfile !== undefined ? { planningProfile: goal.planningProfile } : {}),
         workspace: goal.workspace,

@@ -257,6 +257,31 @@ it('revises the saved document for a new objection after a clarification during 
     .toEqual([last.revision, last.revision]);
 }, integrationTimeout);
 
+it('requires a fresh draft after clarification even if the estimate exceeds the remaining time', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const f = start({
+      newObjection: 'Offline submissions require a restart check.',
+      async intercept(call) {
+        if (call.key === '0|review:1:claude') return 'Should this work offline?';
+        // The pre-answer draft is stale. A slow new proposal leaves only one
+        // minute, which still permits the mandatory redraft and fast reviews.
+        if (call.key === '1|proposal:codex') vi.advanceTimersByTime(119 * 60_000);
+      },
+    });
+    const question = await f.settled();
+    expect(question.actions[0]?.actions).toContain('Answer');
+    const run = await f.decide('Answer', 'Yes, include offline submissions.');
+    expect(run.state, JSON.stringify(run.actions)).toBe('completed_consensus');
+    expect(run.planning?.debateStop).toMatch(/Reserved time/);
+    expect(run.planning?.documents).toHaveLength(2);
+    expect(run.planning?.documents.at(-1)?.body).toContain('Offline submissions');
+    expect(run.planning?.reviews.slice(-2).map(r => r.contextVersion)).toEqual([1, 1]);
+  } finally {
+    vi.useRealTimers();
+  }
+}, integrationTimeout);
+
 it('keeps a repeated late objection visible when the author reports it fixed and the other reviewer approves', async () => {
   const issue = 'The restart still resets the deadline.';
   const f = start({ requests: [corrections[0]!, issue, issue] });
@@ -273,6 +298,27 @@ it('keeps a repeated late objection visible when the author reports it fixed and
   expect(readFileSync(join(dest, 'document.md'), 'utf8')).toContain(`claude: ${issue}`);
 }, integrationTimeout);
 
+it('keeps a reviewed draft when earlier durations leave too little time for a rewrite and reviews', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  try {
+    const f = start({
+      requests: corrections,
+      async intercept(call) {
+        if (call.key === '0|cross:claude:2') vi.advanceTimersByTime(119 * 60_000);
+      },
+    });
+    const run = await f.settled();
+    expect(run.state).toBe('completed_disagreement');
+    expect(run.planning?.revisionStop).toContain('time limit');
+    expect(run.planning?.documents).toHaveLength(1);
+    expect(run.planning?.reviews).toHaveLength(2);
+    expect(run.planning?.issues.join(' ')).toContain(corrections[0]!);
+    expect(f.calls.some(c => c.phase === 'revision')).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+}, integrationTimeout);
+
 it('preserves the last complete pair of reviews when a revision hits the time limit', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   try {
@@ -280,8 +326,8 @@ it('preserves the last complete pair of reviews when a revision hits the time li
     const f = start({
       requests: corrections,
       async intercept(call) {
-        if (call.key === '0|cross:claude:2') vi.advanceTimersByTime(119 * minute);
-        if (call.key === '0|document:3') vi.advanceTimersByTime(2 * minute);
+        // A single unexpected stall can still exceed the estimate.
+        if (call.key === '0|document:3') vi.advanceTimersByTime(121 * minute);
       },
     });
     const paused = await f.settled();

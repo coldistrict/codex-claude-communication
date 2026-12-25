@@ -1,3 +1,4 @@
+import { CouncilPanel, CouncilActivity } from "./council.tsx";
 import { ChevronRight, CornerDownRight, Folder, Layers, Radio } from "lucide-preact";
 import { DuetMark, ProjectHistory, projectName } from "./projects.tsx";
 import { BriefHeader, Examples, ModelFields, Destination, Guide, HowItWorks } from "./brief.tsx";
@@ -661,7 +662,7 @@ function Composer(props: ComposerProps) {
           {Icon.lock({ size: 13 })}
           {legacyDemo
             ? "Both providers must prove a subscription billing route before any model turn starts."
-            : "Read-only sources. Both subscriptions are checked before work starts."}
+            : "Read-only sources. Duet checks each subscription before use."}
         </small>
         <div class="composer-submit">
           <button class="btn btn-primary btn-lg" type="submit" disabled={!csrf || submitting || workspacePickerOpen}>
@@ -903,7 +904,7 @@ function RunHeader({
   const longBrief = goalText.length > 240;
   const [briefExpanded, setBriefExpanded] = useState(false);
   useEffect(() => setBriefExpanded(false), [run.runId]);
-  const calls = Object.values(run.budgets.provider).reduce((n, b) => n + b.consumed, 0);
+  const calls = run.council?.attempts.length ?? Object.values(run.budgets.provider).reduce((n, b) => n + b.consumed, 0);
   const profile = run.goal?.planningProfile ?? "standard";
   const defaults = getPlanningLimits(profile);
   const limit = run.planning
@@ -929,7 +930,7 @@ function RunHeader({
       <div class="run-title-row">
         <div class="run-title">
           <p class="eyebrow">
-            {run.planning ? "Collaboration" : "Execution run"}
+            {run.council ? "Council" : run.planning ? "Collaboration" : "Execution run"}
             {started ? (
               <>
                 {" · "}
@@ -1015,10 +1016,10 @@ function RunHeader({
         <summary>
           <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 14 })}</span>
           <span>Run details</span>
-          <small>{run.planning ? `${reviewNames[profile]} · ${calls} of ${limit} calls · ${run.goal?.stopConditions?.maxDurationMinutes ?? defaults.maxDurationMinutes} min limit` : "Permissions, resources, limits, and diagnostics"}</small>
+          <small>{run.planning ? `${run.council ? "Council" : reviewNames[profile]} · ${calls} of ${limit} calls · ${run.goal?.stopConditions?.maxDurationMinutes ?? defaults.maxDurationMinutes} min limit` : "Permissions, resources, limits, and diagnostics"}</small>
         </summary>
         <div class="run-details-body">
-          {run.planning ? <>{providerSummary}
+          {run.planning ? <>{!run.council && providerSummary}
             <p class="project-info"><Folder size={15}/>{run.goal?.workspace}</p>
             <button type="button" class="btn btn-sm" onClick={onExport}>{Icon.download()} Export run</button>
           </> : null}
@@ -1452,6 +1453,7 @@ export function App() {
   const [goal, setGoal] = useState("");
   const [composerVersion, setComposerVersion] = useState(0);
   const focusRun = useRef(false);
+  const followCouncil = useRef<string | null>(null);
   const [workspace, setWorkspace] = useState("");
   const [projectRunId, setProjectRunId] = useState("");
   const [continueId, setContinueId] = useState("");
@@ -1520,6 +1522,20 @@ export function App() {
     () => runs.find((run) => run.runId === selectedRunId) ?? null,
     [runs, selectedRunId],
   );
+  // Follow a live handoff once. History, Return to source and an open
+  // composer must never be pulled away by an unrelated background review.
+  const linkedCouncil = runs.find(run => selected && run.goal?.council?.runId === selected.runId);
+  useEffect(() => {
+    if (!selected?.goal?.autoCouncil || selected.council || creatorOpen) {
+      followCouncil.current = null;
+      return;
+    }
+    if (!selected.completedAt) followCouncil.current = selected.runId;
+    if (linkedCouncil && followCouncil.current === selected.runId) {
+      followCouncil.current = null;
+      openCouncil(linkedCouncil);
+    }
+  }, [selected, linkedCouncil, creatorOpen]);
   // With nothing selected the composer is the page itself; with a run in
   // focus it opens as a sheet above the run so the run stays visible.
   const heroComposer = !selected;
@@ -1784,6 +1800,8 @@ export function App() {
           freshProject: form.has("freshProject"),
           keepStageThreads: form.has("keepStageThreads"),
           planningProfile: form.get("planningProfile"),
+          ...(form.get("planningProfile") === "deep" && form.has("autoCouncil")
+            ? { autoCouncil: { version: 1, effort: form.get("councilEffort") } } : {}),
           planningModels: {
             codex: { model: form.get("codexModel"), effort: form.get("codexEffort") },
             claude: { model: form.get("claudeModel"), effort: form.get("claudeEffort") },
@@ -1824,6 +1842,7 @@ export function App() {
       // a run in the persistent history list.
       setRuns((current) => mergeRun(current, body));
       focusRun.current = true;
+      followCouncil.current = body.goal?.autoCouncil ? body.runId : null;
       setSelectedRunId(body.runId);
       setCreatorOpen(false);
       setGoal("");
@@ -1906,6 +1925,14 @@ export function App() {
     setExportOutcome(null);
     const result = await runAction<{ destination: string }>("export", "Unable to export the collaboration.");
     if (result) setExportOutcome({ runId: selected.runId, destination: result.destination });
+  }
+
+  function openCouncil(run:RunProjection) {
+    setRuns(current => mergeRun(current,run));
+    if (selectedRunId !== run.runId) {
+      focusRun.current = true;
+      setSelectedRunId(run.runId);
+    }
   }
 
   async function cancelRun(): Promise<void> {
@@ -2039,9 +2066,12 @@ export function App() {
               ) : null}
               {selected.planning ? (
                 <div class="study">
-                  <ActivityRail run={selected} connected={connected} post={post} />
+                  {selected.council ? <CouncilActivity run={selected}/> : <ActivityRail run={selected} connected={connected} post={post} />}
                   <div class="reading-pane">
-                    <PlanningView connected={connected} key={selected.runId} run={selected} onExport={exportRun} />
+                    <PlanningView connected={connected} key={selected.runId} run={selected} onExport={exportRun}
+                      council={<CouncilPanel key={selected.council?.stage ?? "invite"} run={selected} post={post} open={openCouncil}
+                        linked={linkedCouncil}
+                        source={runs.find(r=>r.runId === selected.goal?.council?.runId)}/>} />
                   </div>
                 </div>
               ) : (

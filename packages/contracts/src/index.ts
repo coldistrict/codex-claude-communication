@@ -176,8 +176,11 @@ export interface BillingStatus {
   remedy?: string;
 }
 
+/** Default for new composer drafts only. Never rewrite saved selections. */
+export const COMPOSER_CLAUDE_MODEL = "claude-opus-5-6";
 export const PLANNING_EFFORTS = ["medium", "high", "xhigh"] as const;
 export type PlanningEffort = typeof PLANNING_EFFORTS[number];
+export const DEFAULT_PLANNING_EFFORT: PlanningEffort = "high";
 
 export interface PlanningModelSelection {
   /** "default" follows the provider catalog; explicit choices never fall back. */
@@ -186,9 +189,19 @@ export interface PlanningModelSelection {
 }
 export type PlanningModels = Partial<Record<ProviderRole, PlanningModelSelection>>;
 
+export interface PlanningCallIdentity {
+  /** Resolved parameters sent to the provider. */
+  model: string;
+  effort: string;
+  /** Only values independently observed in the provider's messages. */
+  reported?: { model: string; effort?: string };
+}
+
 export interface GoalPacket {
   /** Absent on historical implementation runs. */
-  workflow?: "planning" | "execution";
+  workflow?: "planning" | "execution" | "council";
+  council?: import("./council.ts").CouncilSource;
+  autoCouncil?: import("./council.ts").AutoCouncil;
   projectContext?: string | null;
   projectName?: string;
   keepStageThreads?: boolean;
@@ -333,6 +346,14 @@ export interface AgentModelIdentity {
 }
 
 export type KernelEventType =
+  | "council_check_started"
+  | "council_consent"
+  | "council_import"
+  | "council_authorized"
+  | "council_claimed"
+  | "council_result"
+  | "council_paused"
+  | "council_finished"
   | "planning_context"
   | "planning_step"
   | "debate_finished"
@@ -424,6 +445,7 @@ export interface BudgetProjection {
 }
 
 export interface RunProjection {
+  council?: import("./council.ts").CouncilProjection;
   planning?: PlanningProjection;
   runId: string;
   seq: number;
@@ -575,10 +597,28 @@ export interface DocumentRevision extends PlanningDocument {
   author: ProviderRole;
   createdAt: string;
 }
+export interface PlanningAttempt {
+  id: string;
+  role: ProviderRole;
+  key: string;
+  repairOf?: string;
+}
 export interface PlanningProjection {
   context: PlanningEvidence[];
   contextNotes: string[];
-  steps: Array<{ session?: { id: string; projectId?: string; title: string; archived?: boolean }; key: string; role: ProviderRole; phase: string; output: unknown; durationMs: number; usage: { input: number; cachedInput: number; output: number; reasoning: number }; usageComplete: boolean }>;
+  /** Older runs only recorded steps. A claim persists even if a call is interrupted. */
+  attempts?: PlanningAttempt[];
+  steps: Array<{
+    attemptId?: string;
+    /** Recorded on usage steps. A response can lack complete token counts. */
+    responseReceived?: boolean;
+    /** Time spent answering a native question is not representative provider latency. */
+    answeredDuringCall?: boolean;
+    session?: { id: string; projectId?: string; title: string; archived?: boolean };
+    key: string; role: ProviderRole; phase: string; output: unknown; durationMs: number;
+    usage: { input: number; cachedInput: number; output: number; reasoning: number };
+    usageComplete: boolean;
+  }>;
   documents: DocumentRevision[];
   reviews: PlanningReview[];
   answers: Array<{ cardId: string; question: string; answer: string }>;
@@ -628,3 +668,5 @@ export function assessConditions(
     return { condition, status, reason };
   });
 }
+
+export * from "./council.ts";

@@ -1,8 +1,8 @@
 import { Copy, Check, FileText } from "lucide-preact";
-import { assessConditions, getPlanningLimits, reviewsForDocument, type PlanningReview, type ProviderRole, type RunProjection } from "@collab/contracts";
+import { councilStatus, assessConditions, getPlanningLimits, reviewsForDocument, type PlanningReview, type ProviderRole, type RunProjection } from "@collab/contracts";
 import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
-import { Icon, PROVIDER_NAME, ProviderMark, effortLabel, formatClock, humanize } from "./ui.tsx";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { Icon, PROVIDER_NAME, ProviderMark, ReportedSettings, effortLabel, formatClock, humanize, planningModelInfo } from "./ui.tsx";
 
 /** Safe Markdown subset: all source text remains Preact text nodes, never innerHTML. */
 function inline(text: string) {
@@ -22,7 +22,12 @@ function inline(text: string) {
 }
 
 export function Markdown({ text }: { text: string }) {
-  const lines = text.split("\n");
+  return <div class="document-markdown">{markdownBlocks(text.split(/\r?\n/), 0)}</div>;
+}
+
+const listMarker = /^(\s*)([-*+]|(\d{1,9})[.)])\s+(.*)$/;
+
+function markdownBlocks(lines: string[], depth: number): ComponentChildren[] {
   const blocks: ComponentChildren[] = [];
   let i = 0;
   const row = (line: string) =>
@@ -80,23 +85,43 @@ export function Markdown({ text }: { text: string }) {
       );
       continue;
     }
-    if (/^\s*(?:[-*]|\d+\.)\s/.test(line)) {
-      const ordered = /^\s*\d+\./.test(line);
+    const first = line.match(listMarker);
+    if (first && depth < 12) {
+      const indent = first[1]!.length;
+      const ordered = first[3] !== undefined;
       const entries: ComponentChildren[] = [];
-      while (i < lines.length && /^\s*(?:[-*]|\d+\.)\s/.test(lines[i]!)) {
-        entries.push(<li>{inline(lines[i++]!.replace(/^\s*(?:[-*]|\d+\.)\s+/, ""))}</li>);
+      while (i < lines.length) {
+        const marker = lines[i]!.match(listMarker);
+        if (!marker || marker[1]!.length !== indent || (marker[3] !== undefined) !== ordered) break;
+        const column = lines[i++]!.length - marker[4]!.length;
+        const children: string[] = [];
+        // Only indented blocks belong to this item. Strip one level so a
+        // nested list or code fence is parsed in its own scope.
+        while (i < lines.length) {
+          const next = lines[i]!;
+          const spaces = next.length - next.trimStart().length;
+          if (next.trim() && spaces <= indent) break;
+          children.push(next.slice(Math.min(column, spaces)));
+          i++;
+        }
+        entries.push(
+          <li value={ordered ? Number(marker[3]) : undefined}>
+            {inline(marker[4]!)}
+            {markdownBlocks(children, depth + 1)}
+          </li>,
+        );
       }
-      blocks.push(ordered ? <ol>{entries}</ol> : <ul>{entries}</ul>);
+      blocks.push(ordered ? <ol start={Number(first[3])}>{entries}</ol> : <ul>{entries}</ul>);
       continue;
     }
     const paragraph = [line];
     i++;
-    while (i < lines.length && lines[i]!.trim() && !/^(?:#|```|[-*] |\d+\. )/.test(lines[i]!)) {
+    while (i < lines.length && lines[i]!.trim() && !/^(?:#|```)/.test(lines[i]!) && !listMarker.test(lines[i]!)) {
       paragraph.push(lines[i++]!);
     }
     blocks.push(<p>{inline(paragraph.join("\n"))}</p>);
   }
-  return <div class="document-markdown">{blocks}</div>;
+  return blocks;
 }
 
 /* ---------- workflow timeline ---------- */
@@ -329,7 +354,7 @@ function ReviewCard({ role, review }: { role: ProviderRole; review: PlanningRevi
       </header>
       {review ? (
         <>
-          <p>{review.rationale}</p>
+          <Markdown text={review.rationale} />
           {review.objections.length ? (
             <ul class="objections">
               {review.objections.map((objection) => (
@@ -338,9 +363,9 @@ function ReviewCard({ role, review }: { role: ProviderRole; review: PlanningRevi
                     {objection.severity}
                   </span>
                   <div>
-                    <p>{objection.issue}</p>
+                    <p>{inline(objection.issue)}</p>
                     <p class="objection-fix">
-                      <strong>Suggested correction:</strong> {objection.correction}
+                      <strong>Suggested correction</strong> {inline(objection.correction)}
                     </p>
                   </div>
                 </li>
@@ -365,9 +390,25 @@ function Fact({ label, tone, children }: { label: string; tone: string; children
   );
 }
 
-export function PlanningView({ run, onExport, connected }: { connected: boolean; run: RunProjection; onExport: () => void }) {
+function Diagnostic({ summary, children }: { summary: ComponentChildren; children: () => ComponentChildren }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details class="diag" onToggle={e => setOpen(e.currentTarget.open)}>
+      <summary>{summary}</summary>
+      {open && children()}
+    </details>
+  );
+}
+
+export function PlanningView({ run, onExport, connected, council }: { council?:ComponentChildren; connected: boolean; run: RunProjection; onExport: () => void }) {
   const p = run.planning!;
-  const [copy, setCopy] = useState("");
+  const [copy, setCopy] = useState<{ revision: string; label: string } | null>(null);
+  const copyRequest = useRef(0);
+  useEffect(() => {
+    if (!copy) return;
+    const timer = setTimeout(() => setCopy(null), 2200);
+    return () => clearTimeout(timer);
+  }, [copy]);
   const [revisionNumber, setRevisionNumber] = useState<number | null>(null);
   const current = p.documents.at(-1);
   const { stages, now } = planningStages(run);
@@ -389,9 +430,12 @@ export function PlanningView({ run, onExport, connected }: { connected: boolean;
     : active.key.startsWith("cross:") ? active.label : "Combining the best ideas";
   const doc = p.documents.find((d) => d.number === revisionNumber) ?? current;
   const historical = Boolean(doc && current && doc.number !== current.number);
+  const copyLabel = copy && copy.revision === doc?.revision ? copy.label : "";
   const reviews = doc ? reviewsForDocument(p, doc) : [];
   const usage = p.steps.filter((s) => s.phase === "usage");
   const rejected = p.steps.filter((s) => s.phase === "output_rejected");
+  const repairs = p.attempts?.filter(a => a.repairOf).length;
+  const noResponse = usage.filter(s => s.responseReceived === false).length;
   const attempts = Object.values(run.budgets.provider).reduce((n, b) => n + b.consumed, 0);
   const total = usage.reduce((n, s) => n + s.usage.input + s.usage.cachedInput + s.usage.output, 0);
   const seconds = Math.round(usage.reduce((n, s) => n + s.durationMs, 0) / 1000);
@@ -450,6 +494,7 @@ export function PlanningView({ run, onExport, connected }: { connected: boolean;
 
   return (
     <>
+      {run.council && council}
       <section class="card document" aria-labelledby="document-heading">
         <header class="document-head">
           <p class="eyebrow"><FileText size={15}/> {doc ? "Shared document" : "Workspace"}</p>
@@ -467,6 +512,7 @@ export function PlanningView({ run, onExport, connected }: { connected: boolean;
               {fulfillmentLabel}
             </Fact>
           </div>}
+          {!historical && !run.council && council}
           {!historical && (p.debateStop || p.revisionStop) && (
             <div class="review-outcome">
               <strong>{completedRounds} challenge {completedRounds === 1 ? "round" : "rounds"} · {revisions} {revisions === 1 ? "revision" : "revisions"}</strong>
@@ -496,20 +542,27 @@ export function PlanningView({ run, onExport, connected }: { connected: boolean;
                 Written by {PROVIDER_NAME[doc.author]} · {formatClock(doc.createdAt)}
               </small>
               <button type="button" class="btn btn-sm" onClick={async () => {
-                try { await navigator.clipboard.writeText("# " + doc.title + "\n\n" + doc.body); setCopy("Copied"); }
-                catch { setCopy("Copy failed"); }
-                setTimeout(() => setCopy(""), 2200);
-              }}>{copy === "Copied" ? <Check size={14}/> : <Copy size={14}/>} {copy || "Copy answer"}</button>
+                const request = ++copyRequest.current;
+                let label = "Copied";
+                try { await navigator.clipboard.writeText("# " + doc.title + "\n\n" + doc.body +
+                  (run.council ? "\n\nVersion " + doc.number + " · Both approved · " + fulfillmentLabel + " · Council · " + councilStatus(run.council) +
+                  (Object.values(run.council.packets).some(p=>p.route==="manual") ? " · Manual exchange unverified":"") : "")); }
+                catch { label = "Copy failed"; }
+                if (request === copyRequest.current) setCopy({ revision: doc.revision, label });
+              }}>{copyLabel === "Copied" ? <Check size={14}/> : <Copy size={14}/>} {copyLabel || "Copy answer"}</button>
+              {!run.council && (!run.completedAt || historical) && (
+                <button type="button" class="btn btn-sm"
+                  onClick={() => setRevisionNumber(revisionNumber === doc.number ? null : doc.number)}>
+                  {historical ? "Back to latest" : revisionNumber === doc.number ? "Follow latest" : "Stay on this version"}
+                </button>
+              )}
               <button type="button" class="btn btn-sm" onClick={onExport}>
                 {Icon.download({ size: 15 })} {historical ? "Export latest Markdown" : "Export Markdown"}
               </button>
             </div>
-            {historical ? (
-              <div class="revision-notice">
-                <p>Viewing version {doc.number}. Feedback below applies to this version. Exports include the latest document and the full review history.</p>
-                <button type="button" class="btn btn-sm" onClick={() => setRevisionNumber(null)}>Back to latest</button>
-              </div>
-            ) : null}
+            <div role="status" class={historical ? "revision-notice" : "sr-only"}>
+              {historical && <p>Viewing version {doc.number}. Version {current?.number} is available. Feedback below applies to this version. Exports include the latest document and the full review history.</p>}
+            </div>
             <Markdown text={doc.body} />
             <div class="doc-sections">
               <Section title="Practical next steps" items={doc.nextSteps} />
@@ -577,7 +630,7 @@ export function PlanningView({ run, onExport, connected }: { connected: boolean;
             )}
           </div>
         )}
-        {!doc && !run.completedAt && <>
+        {!doc && <>
 
           <div class="early-drafts">{ROLES.map(role => {
             const proposal = p.steps.find(s => s.key === p.answers.length + "|proposal:" + role)?.output as { title?: string; body?: string } | undefined;
@@ -646,50 +699,54 @@ export function PlanningView({ run, onExport, connected }: { connected: boolean;
         </div>
       </details>
 
-      <details class="card disclosure">
+      {!run.council && <details class="card disclosure">
         <summary>
           <span class="disclosure-title">Messages, provider activity, usage, and diagnostics</span>
           <span class="disclosure-hint">
-            {usage.length} call{usage.length === 1 ? "" : "s"} · {total.toLocaleString()} tokens · {seconds}s
+            {attempts} attempt{attempts === 1 ? "" : "s"} · {total.toLocaleString()} reported tokens · {seconds}s
           </span>
           <span class="disclosure-chevron" aria-hidden="true">{Icon.chevron({ size: 16 })}</span>
         </summary>
         <div class="disclosure-body">
           <p>
-            {usage.length} provider calls returned; {total.toLocaleString()} input, cached input, and output
-            tokens reported; {seconds} seconds in returned calls. Reasoning tokens, where reported, are a subset
-            of output.
+            Duet recorded {seconds} seconds of work and {total.toLocaleString()} input, cached input and output
+            tokens. Output includes reported reasoning tokens.
+            {noResponse > 0 && <strong> {noResponse} {noResponse === 1 ? "attempt ended" : "attempts ended"} without a response.</strong>}
           </p>
           <p>
             Usage coverage:{" "}
-            {usage.length === attempts && usage.every((s) => s.usageComplete)
-              ? "Complete for returned calls"
-              : attempts - usage.length === 1 && !run.completedAt && !run.actions.length
-                ? "One call is in progress; its usage is reported when it returns"
-                : "Incomplete; missing usage is not zero"}
-            . Interrupted calls may have consumed unreported usage.
+            {!attempts ? "No calls started."
+              : !connected && !run.completedAt ? "Waiting for updates."
+              : usage.some(s => !s.usageComplete) ? "Incomplete. Missing usage is unknown."
+              : usage.length === attempts ? "Complete for recorded attempts."
+              : attempts - usage.length === 1 && active ? "One call is in progress."
+              : "Incomplete. Some attempts have no usage record."}
           </p>
           {rejected.length ? (
             <p>
-              {rejected.length === 1 ? "One response was" : `${rejected.length} responses were`} rejected for structure and
-              re-requested once with the reason: {rejected.map((s) => `${PROVIDER_NAME[s.role]} (${(s.output as { code?: string })?.code ?? "unknown"})`).join(", ")}.
-              Re-requested calls count toward the call budget.
+              {rejected.length === 1 ? "One response failed" : `${rejected.length} responses failed`} validation.{" "}
+              {rejected.map((s) => `${PROVIDER_NAME[s.role]} (${(s.output as { code?: string })?.code ?? "unknown"})`).join(", ")}.
+              {repairs !== undefined && <> Duet started {repairs} automatic {repairs === 1 ? "correction" : "corrections"}.</>}
             </p>
           ) : null}
           <h3>Models for this run</h3>
           {ROLES.map((role) => {
-            const selection = run.goal?.planningModels?.[role];
-            const identity = p.steps.filter(s => s.role === role && s.phase === 'model_identity').at(-1)?.output as { model: string; effort: string } | undefined;
+            const { requested, lastResponse } = planningModelInfo(run, role);
             return <p key={role}>
-              <strong>{PROVIDER_NAME[role]}</strong>: {identity
-                ? <><code>{identity.model}</code> · {effortLabel(identity.effort)} effort · confirmed by completed call</>
-                : <>{selection?.model ?? 'Provider default'} · {effortLabel(selection?.effort ?? 'medium')} effort · selected; no completed model call yet</>}
+              <strong>{PROVIDER_NAME[role]}</strong><br/>
+              Requested · {requested
+                ? <><code>{requested.model === "default" ? "Provider default" : requested.model}</code> · {effortLabel(requested.effort)} effort</>
+                : "No selection recorded"}<br/>
+              {lastResponse
+                ? <>Sent for last response · <code>{lastResponse.model}</code> · {effortLabel(lastResponse.effort)} effort<br/>
+                    <ReportedSettings identity={lastResponse}/></>
+                : "No response settings recorded yet"}
             </p>;
           })}
+          <p>These settings describe what Duet sent. Providers may omit the applied effort from their replies.</p>
           <h3>Providers</h3>
           {ROLES.map((role) => (
-            <details key={role} class="diag">
-              <summary>
+            <Diagnostic key={role} summary={<>
                 <ProviderMark role={role} size="sm" /> {PROVIDER_NAME[role]}:{" "}
                 {humanize(run.workers[role].activity ?? run.workers[role].state)} · billing{" "}
                 {run.billing[role]?.simulated
@@ -697,9 +754,9 @@ export function PlanningView({ run, onExport, connected }: { connected: boolean;
                   : run.billing[role]?.route
                     ? humanize(run.billing[role]!.route)
                     : "unchecked"}
-              </summary>
-              <pre>{JSON.stringify(run.billing[role], null, 2)}</pre>
-            </details>
+            </>}>
+              {() => <pre>{JSON.stringify(run.billing[role], null, 2)}</pre>}
+            </Diagnostic>
           ))}
           {p.answers.length ? (
             <>
@@ -716,34 +773,31 @@ export function PlanningView({ run, onExport, connected }: { connected: boolean;
           {p.steps
             .filter((s) => !["usage", "provider_response", "model_identity", "output_rejected"].includes(s.phase))
             .map((s) => (
-              <details key={s.key} class="diag">
-                <summary>
+              <Diagnostic key={s.key} summary={<>
                   <ProviderMark role={s.role} size="sm" /> {PROVIDER_NAME[s.role]} · {s.phase === "cross_review" ? challengeLabel(run, s.key) : humanize(s.phase)}{" "}
                   <code>{s.key}</code>
-                </summary>
-                <pre>{JSON.stringify(s.output, null, 2)}</pre>
-              </details>
+              </>}>
+                {() => <pre>{JSON.stringify(s.output, null, 2)}</pre>}
+              </Diagnostic>
             ))}
-          <details class="diag">
-            <summary>Original provider responses before validation</summary>
-            {p.steps
+          <Diagnostic summary="Original provider responses before validation">
+            {() => p.steps
               .filter((s) => s.phase === "provider_response")
               .map((s) => (
                 <pre key={s.key}>{JSON.stringify(s.output, null, 2)}</pre>
               ))}
-          </details>
+          </Diagnostic>
           <h3>Reviews</h3>
           {p.reviews.map((r, i) => (
-            <details key={i} class="diag">
-              <summary>
+            <Diagnostic key={i} summary={<>
                 <ProviderMark role={r.reviewer} size="sm" /> {PROVIDER_NAME[r.reviewer]}: {humanize(r.verdict)} ·{" "}
                 <code>{r.revision.slice(0, 12)}</code>
-              </summary>
-              <pre>{JSON.stringify(r, null, 2)}</pre>
-            </details>
+            </>}>
+              {() => <pre>{JSON.stringify(r, null, 2)}</pre>}
+            </Diagnostic>
           ))}
         </div>
-      </details>
+      </details>}
     </>
   );
 }
